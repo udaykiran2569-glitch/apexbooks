@@ -1,0 +1,260 @@
+/* ApexBooks API — email accounts and ledger sync.
+ *
+ * Env:
+ *   DATABASE_URL  postgres connection string (injected by LeafCloud)
+ *   APP_SECRET    long random string used to sign session tokens
+ *   ALLOW_ORIGIN  comma-separated origins allowed to call this API
+ *   PORT          defaults to 8080
+ */
+import http from 'node:http';
+import crypto from 'node:crypto';
+import pg from 'pg';
+
+const { Pool } = pg;
+const PORT = Number(process.env.PORT || 8080);
+const SECRET = process.env.APP_SECRET || '';
+const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || '';
+const TOKENINFO = process.env.GOOGLE_TOKENINFO_URL || 'https://oauth2.googleapis.com/tokeninfo';
+const ORIGINS = (process.env.ALLOW_ORIGIN || 'https://apexbooks-finance.leafcloud.app,http://127.0.0.1:8128')
+  .split(',').map((s) => s.trim()).filter(Boolean);
+
+if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is required');
+if (!SECRET || SECRET.length < 24) throw new Error('APP_SECRET must be at least 24 characters');
+
+/* pg reads sslmode/sslrootcert straight from the URL, and LeafCloud hands out
+   `sslrootcert=system`, which pg treats as a literal file name. Strip both and
+   turn TLS on explicitly instead. */
+const dbUrl = new URL(process.env.DATABASE_URL);
+dbUrl.searchParams.delete('sslmode');
+dbUrl.searchParams.delete('sslrootcert');
+const pool = new Pool({
+  connectionString: dbUrl.toString(),
+  max: 4,
+  ssl: process.env.PGSSL === 'off' ? false : { rejectUnauthorized: false },
+});
+
+/* ---------- helpers ---------- */
+const b64url = (buf) => Buffer.from(buf).toString('base64url');
+const hash = (value, salt) => crypto.scryptSync(String(value), salt, 64).toString('hex');
+const newSalt = () => crypto.randomBytes(16).toString('hex');
+const same = (a, b) => {
+  const x = Buffer.from(String(a)); const y = Buffer.from(String(b));
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+};
+const normEmail = (e) => String(e || '').trim().toLowerCase();
+
+function signToken(userId) {
+  const payload = b64url(JSON.stringify({ uid: userId, exp: Date.now() + 30 * 24 * 3600 * 1000 }));
+  const sig = crypto.createHmac('sha256', SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function readToken(req) {
+  const raw = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  const [payload, sig] = raw.split('.');
+  if (!payload || !sig) return null;
+  const expect = crypto.createHmac('sha256', SECRET).update(payload).digest('base64url');
+  if (!same(sig, expect)) return null;
+  try {
+    const body = JSON.parse(Buffer.from(payload, 'base64url').toString());
+    if (!body.exp || body.exp < Date.now()) return null;
+    return body.uid;
+  } catch { return null; }
+}
+
+const attempts = new Map();
+function limited(ip) {
+  const now = Date.now();
+  const slot = attempts.get(ip) || { n: 0, at: now };
+  if (now - slot.at > 60_000) { slot.n = 0; slot.at = now; }
+  slot.n += 1;
+  attempts.set(ip, slot);
+  return slot.n > 20;
+}
+
+function cors(req, res) {
+  const origin = req.headers.origin || '';
+  if (ORIGINS.includes(origin) || ORIGINS.includes('*')) {
+    res.setHeader('Access-Control-Allow-Origin', origin || ORIGINS[0]);
+    res.setHeader('Vary', 'Origin');
+  }
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+  res.setHeader('Access-Control-Max-Age', '86400');
+}
+
+const send = (res, code, obj) => {
+  const body = obj == null ? '' : JSON.stringify(obj);
+  res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.end(body);
+};
+
+const readBody = (req) => new Promise((resolve, reject) => {
+  let size = 0; const chunks = [];
+  req.on('data', (c) => {
+    size += c.length;
+    if (size > 3_000_000) { reject(new Error('Payload too large')); req.destroy(); return; }
+    chunks.push(c);
+  });
+  req.on('end', () => {
+    try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {}); }
+    catch { reject(new Error('Invalid JSON')); }
+  });
+  req.on('error', reject);
+});
+
+/* ---------- routes ---------- */
+async function signup(body) {
+  const email = normEmail(body.email);
+  const password = String(body.password || '');
+  const name = String(body.name || '').trim().slice(0, 80);
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test(email)) throw Object.assign(new Error('Enter a valid email'), { code: 400 });
+  if (password.length < 8) throw Object.assign(new Error('Use at least 8 characters for the password'), { code: 400 });
+
+  const exists = await pool.query('select 1 from users where email = $1', [email]);
+  if (exists.rowCount) throw Object.assign(new Error('An account with this email already exists'), { code: 409 });
+
+  const salt = newSalt();
+  const { rows } = await pool.query(
+    `insert into users (email, name, pass_hash, pass_salt)
+     values ($1,$2,$3,$4) returning id, email, name`,
+    [email, name, hash(password, salt), salt],
+  );
+  const user = rows[0];
+  await pool.query('insert into ledgers (user_id, data) values ($1, $2)', [user.id, JSON.stringify({})]);
+  return { token: signToken(user.id), user };
+}
+
+async function login(body) {
+  const email = normEmail(body.email);
+  const password = String(body.password || '');
+  const { rows } = await pool.query('select * from users where email = $1', [email]);
+  if (!rows.length || !same(hash(password, rows[0].pass_salt), rows[0].pass_hash)) {
+    throw Object.assign(new Error('Email or password is incorrect'), { code: 401 });
+  }
+  const user = rows[0];
+  return { token: signToken(user.id), user: { id: user.id, email: user.email, name: user.name } };
+}
+
+/* Google sign-in: the browser gets an ID token from Google Identity Services and posts it here.
+   Google itself validates the signature; we only assert it was minted for this client. */
+async function googleLogin(credential) {
+  if (!GOOGLE_CLIENT_ID) throw Object.assign(new Error('Google sign-in is not configured'), { code: 501 });
+  if (!credential) throw Object.assign(new Error('Missing Google credential'), { code: 400 });
+
+  const res = await fetch(`${TOKENINFO}?id_token=${encodeURIComponent(credential)}`);
+  if (!res.ok) throw Object.assign(new Error('Google could not verify that sign-in'), { code: 401 });
+  const info = await res.json();
+
+  if (info.aud !== GOOGLE_CLIENT_ID) throw Object.assign(new Error('That token was issued for another app'), { code: 401 });
+  if (info.email_verified !== true && info.email_verified !== 'true') {
+    throw Object.assign(new Error('Google has not verified that email'), { code: 401 });
+  }
+
+  const email = normEmail(info.email);
+  if (!email) throw Object.assign(new Error('Google did not return an email'), { code: 400 });
+
+  let { rows } = await pool.query('select id, email, name from users where email = $1', [email]);
+  let user = rows[0];
+  if (!user) {
+    const salt = newSalt();
+    const throwaway = crypto.randomBytes(32).toString('hex');
+    const inserted = await pool.query(
+      `insert into users (email, name, pass_hash, pass_salt) values ($1,$2,$3,$4) returning id, email, name`,
+      [email, String(info.name || '').slice(0, 80), hash(throwaway, salt), salt],
+    );
+    user = inserted.rows[0];
+    await pool.query('insert into ledgers (user_id, data) values ($1, $2)', [user.id, JSON.stringify({})]);
+  }
+  return { token: signToken(user.id), user };
+}
+
+async function changePassword(uid, current, next) {
+  if (String(next || '').length < 8) throw Object.assign(new Error('Use at least 8 characters for the new password'), { code: 400 });
+  const { rows } = await pool.query('select pass_hash, pass_salt from users where id = $1', [uid]);
+  if (!rows.length || !same(hash(String(current || ''), rows[0].pass_salt), rows[0].pass_hash)) {
+    throw Object.assign(new Error('Current password is incorrect'), { code: 401 });
+  }
+  const salt = newSalt();
+  await pool.query('update users set pass_hash = $2, pass_salt = $3 where id = $1', [uid, hash(next, salt), salt]);
+  return { ok: true };
+}
+async function getLedger(uid) {
+  const { rows } = await pool.query('select data, updated_at from ledgers where user_id = $1', [uid]);
+  if (!rows.length) return { data: null, updatedAt: null };
+  return { data: rows[0].data, updatedAt: rows[0].updated_at };
+}
+
+async function putLedger(uid, data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw Object.assign(new Error('Ledger must be an object'), { code: 400 });
+  }
+  await pool.query(
+    `insert into ledgers (user_id, data, updated_at) values ($1,$2,now())
+     on conflict (user_id) do update set data = excluded.data, updated_at = now()`,
+    [uid, JSON.stringify(data)],
+  );
+  return { ok: true };
+}
+
+const server = http.createServer(async (req, res) => {
+  cors(req, res);
+  if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
+
+  const url = new URL(req.url, 'http://localhost');
+  const ip = req.socket.remoteAddress || 'unknown';
+
+  try {
+    if (url.pathname === '/healthz') return send(res, 200, { ok: true });
+
+    if (req.method === 'POST' && url.pathname === '/auth/signup') {
+      if (limited(ip)) return send(res, 429, { error: 'Too many attempts, wait a minute' });
+      return send(res, 201, await signup(await readBody(req)));
+    }
+
+    if (req.method === 'POST' && url.pathname === '/auth/google') {
+      if (limited(ip)) return send(res, 429, { error: 'Too many attempts, wait a minute' });
+      const body = await readBody(req);
+      return send(res, 200, await googleLogin(body.credential));
+    }
+
+    if (req.method === 'POST' && url.pathname === '/auth/login') {
+      if (limited(ip)) return send(res, 429, { error: 'Too many attempts, wait a minute' });
+      return send(res, 200, await login(await readBody(req)));
+    }
+
+    if (url.pathname === '/ledger') {
+      const uid = readToken(req);
+      if (!uid) return send(res, 401, { error: 'Sign in again' });
+
+      if (url.pathname === '/ledger' && req.method === 'GET') return send(res, 200, await getLedger(uid));
+      if (url.pathname === '/ledger' && req.method === 'PUT') {
+        const body = await readBody(req);
+        return send(res, 200, await putLedger(uid, body.data));
+      }
+    }
+
+    if (url.pathname === '/auth/password' && req.method === 'POST') {
+      const uid = readToken(req);
+      if (!uid) return send(res, 401, { error: 'Sign in again' });
+      const body = await readBody(req);
+      return send(res, 200, await changePassword(uid, body.current, body.next));
+    }
+
+    if (url.pathname === '/auth/me' && req.method === 'GET') {
+      const uid = readToken(req);
+      if (!uid) return send(res, 401, { error: 'Sign in again' });
+      const { rows } = await pool.query('select id, email, name from users where id = $1', [uid]);
+      return send(res, 200, { user: rows[0] || null });
+    }
+
+    return send(res, 404, { error: 'Not found' });
+  } catch (err) {
+    /* Only numeric 4xx/5xx codes are HTTP statuses; database errors carry strings like ENOENT. */
+    const code = Number.isInteger(err.code) && err.code >= 400 && err.code <= 599 ? err.code : 500;
+    if (code >= 500) console.error('api error:', err.message);
+    return send(res, code, { error: err.message || 'Server error' });
+  }
+});
+
+server.listen(PORT, '0.0.0.0', () => console.log(`apexbooks api on ${PORT}`));

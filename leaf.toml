@@ -1,0 +1,6 @@
+# LeafCloud app config for the ApexBooks API
+name = "apexbooks-api"
+type = "server"
+size = "nano"
+port = 8080
+health = "/healthz"

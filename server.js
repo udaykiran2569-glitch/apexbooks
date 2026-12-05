@@ -14,6 +14,7 @@ const { Pool } = pg;
 const PORT = Number(process.env.PORT || 8080);
 const SECRET = process.env.APP_SECRET || '';
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || '';
+const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
 const TOKENINFO = process.env.GOOGLE_TOKENINFO_URL || 'https://oauth2.googleapis.com/tokeninfo';
 const ORIGINS = (process.env.ALLOW_ORIGIN || 'https://apexbooks-finance.leafcloud.app,http://127.0.0.1:8128')
   .split(',').map((s) => s.trim()).filter(Boolean);
@@ -140,7 +141,8 @@ async function login(body) {
   const user = rows[0];
   if (user.disabled) throw Object.assign(new Error('This account has been disabled'), { code: 403 });
   await pool.query('update users set last_seen_at = now() where id = $1', [user.id]);
-  return { token: signToken(user.id), user: { id: user.id, email: user.email, name: user.name, is_admin: !!user.is_admin } };
+  const fresh = await promoteIfAdmin(user);
+  return { token: signToken(fresh.id), user: { id: fresh.id, email: fresh.email, name: fresh.name, is_admin: !!fresh.is_admin } };
 }
 
 /* Google sign-in: the browser gets an ID token from Google Identity Services and posts it here.
@@ -175,7 +177,8 @@ async function googleLogin(credential) {
   }
   if (user.disabled) throw Object.assign(new Error('This account has been disabled'), { code: 403 });
   await pool.query('update users set last_seen_at = now() where id = $1', [user.id]);
-  return { token: signToken(user.id), user: { id: user.id, email: user.email, name: user.name, is_admin: !!user.is_admin } };
+  const fresh = await promoteIfAdmin(user);
+  return { token: signToken(fresh.id), user: { id: fresh.id, email: fresh.email, name: fresh.name, is_admin: !!fresh.is_admin } };
 }
 
 async function changePassword(uid, current, next) {
@@ -207,6 +210,14 @@ async function putLedger(uid, data) {
 }
 
 /* Admin access is decided by the database on every call, never by the client. */
+/* Admins are configured by email in the environment, so a fresh sign-in is promoted
+   automatically instead of needing a manual SQL edit. */
+async function promoteIfAdmin(user) {
+  if (!user || user.is_admin) return user;
+  if (!ADMIN_EMAILS.includes(String(user.email).toLowerCase())) return user;
+  await pool.query('update users set is_admin = true where id = $1', [user.id]);
+  return { ...user, is_admin: true };
+}
 async function requireAdmin(req) {
   const uid = readToken(req);
   if (!uid) throw Object.assign(new Error('Sign in again'), { code: 401 });

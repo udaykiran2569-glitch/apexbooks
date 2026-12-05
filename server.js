@@ -227,6 +227,18 @@ const server = http.createServer(async (req, res) => {
         s.on('timeout', () => done('timeout'));
         s.on('error', (e) => done(e.code || e.message));
       }), 9000);
+      const tcpTo = (h, p) => within(new Promise((resolve) => {
+        const s2 = net.connect({ host: h, port: p });
+        const fin = (v) => { try { s2.destroy(); } catch { /* ignore */ } resolve(v); };
+        s2.setTimeout(5000);
+        s2.on('connect', () => fin('connected'));
+        s2.on('timeout', () => fin('timeout'));
+        s2.on('error', (e) => fin(e.code || e.message));
+      }), 8000);
+      out.internet443 = await tcpTo('1.1.1.1', 443);
+      out.db443 = await tcpTo(u.hostname, 443);
+      try { out.https = await within(fetch('https://example.com', { signal: AbortSignal.timeout(6000) }).then((r) => r.status), 9000); }
+      catch (e) { out.https = 'fail ' + (e.name || e.message); }
       try { out.query = (await within(pool.query('select 1 as ok'), 12000)).rows?.[0] || 'no rows'; }
       catch (e) { out.query = 'query failed: ' + (e.code || e.message); }
     } catch (e) { out.error = e.message; }

@@ -239,6 +239,8 @@ const server = http.createServer(async (req, res) => {
       out.db443 = await tcpTo(u.hostname, 443);
       out.neutral5432 = await tcpTo('portquiz.net', 5432);
       out.neutral443 = await tcpTo('portquiz.net', 443);
+      try { out.egressIp = await within(fetch('https://api.ipify.org').then((r) => r.text()), 6000); }
+      catch (e) { out.egressIp = 'fail'; }
       try { out.https = await within(fetch('https://example.com', { signal: AbortSignal.timeout(6000) }).then((r) => r.status), 9000); }
       catch (e) { out.https = 'fail ' + (e.name || e.message); }
       try { out.query = (await within(pool.query('select 1 as ok'), 12000)).rows?.[0] || 'no rows'; }

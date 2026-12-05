@@ -126,7 +126,8 @@ async function signup(body) {
   );
   const user = rows[0];
   await pool.query('insert into ledgers (user_id, data) values ($1, $2)', [user.id, JSON.stringify({})]);
-  return { token: signToken(user.id), user };
+  await pool.query('update users set last_seen_at = now() where id = $1', [user.id]);
+  return { token: signToken(user.id), user: { id: user.id, email: user.email, name: user.name, is_admin: false } };
 }
 
 async function login(body) {
@@ -137,7 +138,9 @@ async function login(body) {
     throw Object.assign(new Error('Email or password is incorrect'), { code: 401 });
   }
   const user = rows[0];
-  return { token: signToken(user.id), user: { id: user.id, email: user.email, name: user.name } };
+  if (user.disabled) throw Object.assign(new Error('This account has been disabled'), { code: 403 });
+  await pool.query('update users set last_seen_at = now() where id = $1', [user.id]);
+  return { token: signToken(user.id), user: { id: user.id, email: user.email, name: user.name, is_admin: !!user.is_admin } };
 }
 
 /* Google sign-in: the browser gets an ID token from Google Identity Services and posts it here.
@@ -158,19 +161,21 @@ async function googleLogin(credential) {
   const email = normEmail(info.email);
   if (!email) throw Object.assign(new Error('Google did not return an email'), { code: 400 });
 
-  let { rows } = await pool.query('select id, email, name from users where email = $1', [email]);
+  let { rows } = await pool.query('select * from users where email = $1', [email]);
   let user = rows[0];
   if (!user) {
     const salt = newSalt();
     const throwaway = crypto.randomBytes(32).toString('hex');
     const inserted = await pool.query(
-      `insert into users (email, name, pass_hash, pass_salt) values ($1,$2,$3,$4) returning id, email, name`,
+      `insert into users (email, name, pass_hash, pass_salt, provider) values ($1,$2,$3,$4,'google') returning *`,
       [email, String(info.name || '').slice(0, 80), hash(throwaway, salt), salt],
     );
     user = inserted.rows[0];
     await pool.query('insert into ledgers (user_id, data) values ($1, $2)', [user.id, JSON.stringify({})]);
   }
-  return { token: signToken(user.id), user };
+  if (user.disabled) throw Object.assign(new Error('This account has been disabled'), { code: 403 });
+  await pool.query('update users set last_seen_at = now() where id = $1', [user.id]);
+  return { token: signToken(user.id), user: { id: user.id, email: user.email, name: user.name, is_admin: !!user.is_admin } };
 }
 
 async function changePassword(uid, current, next) {
@@ -200,6 +205,20 @@ async function putLedger(uid, data) {
   );
   return { ok: true };
 }
+
+/* Admin access is decided by the database on every call, never by the client. */
+async function requireAdmin(req) {
+  const uid = readToken(req);
+  if (!uid) throw Object.assign(new Error('Sign in again'), { code: 401 });
+  const { rows } = await pool.query('select id, email, is_admin from users where id = $1', [uid]);
+  if (!rows.length || !rows[0].is_admin) throw Object.assign(new Error('Admins only'), { code: 403 });
+  return rows[0];
+}
+
+const audit = (actor, action, target) => pool.query(
+  'insert into admin_audit (actor, action, target) values ($1,$2,$3)',
+  [actor, action, target],
+);
 
 const server = http.createServer(async (req, res) => {
   cors(req, res);
@@ -251,6 +270,68 @@ const server = http.createServer(async (req, res) => {
       if (!uid) return send(res, 401, { error: 'Sign in again' });
       const { rows } = await pool.query('select id, email, name from users where id = $1', [uid]);
       return send(res, 200, { user: rows[0] || null });
+    }
+
+    /* ---------- admin ---------- */
+    if (url.pathname === '/admin/users' && req.method === 'GET') {
+      const admin = await requireAdmin(req);
+      const q = url.searchParams.get('q') || '';
+      const { rows } = await pool.query(
+        `select u.id, u.email, u.name, u.provider, u.created_at, u.last_seen_at,
+                u.is_admin, u.disabled, l.updated_at,
+                coalesce(jsonb_array_length(l.data->'transactions'), 0) as transactions,
+                coalesce(jsonb_array_length(l.data->'accounts'), 0) as accounts,
+                coalesce(jsonb_array_length(l.data->'holdings'), 0) as holdings,
+                coalesce(pg_column_size(l.data), 0) as bytes
+           from users u left join ledgers l on l.user_id = u.id
+          where ($1 = '' or u.email ilike $2 or u.name ilike $2)
+          order by u.created_at desc
+          limit 500`,
+        [String(q).trim(), `%${String(q).trim()}%`],
+      );
+      await audit(admin.email, 'list_users', q ? `q=${q}` : null);
+      return send(res, 200, { users: rows });
+    }
+
+    const adminUserMatch = url.pathname.match(/^\/admin\/users\/([0-9a-f-]{36})$/);
+    if (adminUserMatch) {
+      const admin = await requireAdmin(req);
+      const id = adminUserMatch[1];
+
+      if (req.method === 'DELETE') {
+        const del = await pool.query('delete from users where id = $1 returning email', [id]);
+        if (!del.rowCount) return send(res, 404, { error: 'User not found' });
+        await audit(admin.email, 'delete_user', del.rows[0].email);
+        return send(res, 200, { ok: true });
+      }
+
+      if (req.method === 'PATCH') {
+        const body = await readBody(req);
+        const disabled = !!body.disabled;
+        const upd = await pool.query('update users set disabled = $2 where id = $1 returning email', [id, disabled]);
+        if (!upd.rowCount) return send(res, 404, { error: 'User not found' });
+        await audit(admin.email, disabled ? 'disable_user' : 'enable_user', upd.rows[0].email);
+        return send(res, 200, { ok: true, disabled });
+      }
+
+      /* Reading someone's ledger is audited, deliberately one user at a time. */
+      const { rows } = await pool.query(
+        `select u.id, u.email, u.name, u.provider, u.created_at, u.last_seen_at, u.is_admin, u.disabled,
+                l.data, l.updated_at
+           from users u left join ledgers l on l.user_id = u.id where u.id = $1`,
+        [id],
+      );
+      if (!rows.length) return send(res, 404, { error: 'User not found' });
+      await audit(admin.email, 'view_user', rows[0].email);
+      return send(res, 200, { user: rows[0] });
+    }
+
+    if (url.pathname === '/admin/audit' && req.method === 'GET') {
+      await requireAdmin(req);
+      const { rows } = await pool.query(
+        'select id, actor, action, target, at from admin_audit order by at desc limit 200',
+      );
+      return send(res, 200, { entries: rows });
     }
 
     return send(res, 404, { error: 'Not found' });

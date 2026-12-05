@@ -9,8 +9,6 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 import pg from 'pg';
-import dns from 'node:dns/promises';
-import net from 'node:net';
 
 const { Pool } = pg;
 const PORT = Number(process.env.PORT || 8080);
@@ -210,44 +208,6 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const ip = req.socket.remoteAddress || 'unknown';
 
-  /* Temporary diagnostic: where does the database connection die? No secrets in the reply. */
-  if (url.pathname === '/dbcheck') {
-    const out = { hasDbUrl: !!process.env.DATABASE_URL, host: null, dns: null, tcp: null, query: null };
-    const within = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r('timeout-after-' + ms), ms))]);
-    try {
-      const u = new URL(process.env.DATABASE_URL || '');
-      out.host = u.hostname;
-      try { out.dns = await within(dns.lookup(u.hostname, { all: true }), 5000); }
-      catch (e) { out.dns = 'lookup failed: ' + e.code; }
-      out.tcp = await within(new Promise((resolve) => {
-        const s = net.connect({ host: u.hostname, port: Number(u.port || 5432) });
-        const done = (v) => { try { s.destroy(); } catch { /* ignore */ } resolve(v); };
-        s.setTimeout(6000);
-        s.on('connect', () => done('connected'));
-        s.on('timeout', () => done('timeout'));
-        s.on('error', (e) => done(e.code || e.message));
-      }), 9000);
-      const tcpTo = (h, p) => within(new Promise((resolve) => {
-        const s2 = net.connect({ host: h, port: p });
-        const fin = (v) => { try { s2.destroy(); } catch { /* ignore */ } resolve(v); };
-        s2.setTimeout(5000);
-        s2.on('connect', () => fin('connected'));
-        s2.on('timeout', () => fin('timeout'));
-        s2.on('error', (e) => fin(e.code || e.message));
-      }), 8000);
-      out.internet443 = await tcpTo('1.1.1.1', 443);
-      out.db443 = await tcpTo(u.hostname, 443);
-      out.neutral5432 = await tcpTo('portquiz.net', 5432);
-      out.neutral443 = await tcpTo('portquiz.net', 443);
-      try { out.egressIp = await within(fetch('https://api.ipify.org').then((r) => r.text()), 6000); }
-      catch (e) { out.egressIp = 'fail'; }
-      try { out.https = await within(fetch('https://example.com', { signal: AbortSignal.timeout(6000) }).then((r) => r.status), 9000); }
-      catch (e) { out.https = 'fail ' + (e.name || e.message); }
-      try { out.query = (await within(pool.query('select 1 as ok'), 12000)).rows?.[0] || 'no rows'; }
-      catch (e) { out.query = 'query failed: ' + (e.code || e.message); }
-    } catch (e) { out.error = e.message; }
-    return send(res, 200, out);
-  }
 
   try {
     if (url.pathname === '/healthz') return send(res, 200, { ok: true });

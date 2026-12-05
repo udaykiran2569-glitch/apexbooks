@@ -9,6 +9,8 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 import pg from 'pg';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 
 const { Pool } = pg;
 const PORT = Number(process.env.PORT || 8080);
@@ -98,7 +100,7 @@ const readBody = (req) => new Promise((resolve, reject) => {
   });
   req.on('end', () => {
     try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {}); }
-    catch { reject(new Error('Invalid JSON')); }
+     catch { reject(Object.assign(new Error('Invalid JSON'), { code: 400 })); }
   });
   req.on('error', reject);
 });
@@ -203,6 +205,33 @@ const server = http.createServer(async (req, res) => {
 
   const url = new URL(req.url, 'http://localhost');
   const ip = req.socket.remoteAddress || 'unknown';
+
+  /* Temporary diagnostic: where does the database connection die? No secrets in the reply. */
+  if (url.pathname === '/dbcheck') {
+    const out = { hasDbUrl: false, host: null, dns: null, egress: null, tcp: null, query: null };
+    try {
+      const u = new URL(process.env.DATABASE_URL || '');
+      out.hasDbUrl = true;
+      out.host = u.hostname;
+      try { out.dns = (await dns.lookup(u.hostname, { all: true })).map((a) => a.address); }
+      catch (e) { out.dns = 'lookup failed: ' + e.code; }
+      try { out.egress = await (await fetch('https://api.ipify.org', { signal: AbortSignal.timeout(6000) })).text(); }
+      catch (e) { out.egress = 'fetch failed: ' + e.message; }
+      out.tcp = await new Promise((resolve) => {
+        const s = net.connect({ host: u.hostname, port: Number(u.port || 5432) });
+        const done = (v) => { try { s.destroy(); } catch { /* ignore */ } resolve(v); };
+        s.setTimeout(6000);
+        s.on('connect', () => done('connected'));
+        s.on('timeout', () => done('timeout'));
+        s.on('error', (e) => done(e.code || e.message));
+      });
+      try {
+        const r = await pool.query({ text: 'select 1 as ok', query_timeout: 8000 });
+        out.query = r.rows[0];
+      } catch (e) { out.query = 'query failed: ' + e.code + ' ' + e.message; }
+    } catch (e) { out.error = e.message; }
+    return send(res, 200, out);
+  }
 
   try {
     if (url.pathname === '/healthz') return send(res, 200, { ok: true });

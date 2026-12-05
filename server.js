@@ -33,6 +33,10 @@ const pool = new Pool({
   connectionString: dbUrl.toString(),
   max: 4,
   ssl: process.env.PGSSL === 'off' ? false : { rejectUnauthorized: false },
+  /* Never let a request hang on a blackholed connection: fail fast and say why. */
+  connectionTimeoutMillis: 8000,
+  statement_timeout: 10000,
+  idleTimeoutMillis: 10000,
 });
 
 /* ---------- helpers ---------- */
@@ -208,27 +212,23 @@ const server = http.createServer(async (req, res) => {
 
   /* Temporary diagnostic: where does the database connection die? No secrets in the reply. */
   if (url.pathname === '/dbcheck') {
-    const out = { hasDbUrl: false, host: null, dns: null, egress: null, tcp: null, query: null };
+    const out = { hasDbUrl: !!process.env.DATABASE_URL, host: null, dns: null, tcp: null, query: null };
+    const within = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r('timeout-after-' + ms), ms))]);
     try {
       const u = new URL(process.env.DATABASE_URL || '');
-      out.hasDbUrl = true;
       out.host = u.hostname;
-      try { out.dns = (await dns.lookup(u.hostname, { all: true })).map((a) => a.address); }
+      try { out.dns = await within(dns.lookup(u.hostname, { all: true }), 5000); }
       catch (e) { out.dns = 'lookup failed: ' + e.code; }
-      try { out.egress = await (await fetch('https://api.ipify.org', { signal: AbortSignal.timeout(6000) })).text(); }
-      catch (e) { out.egress = 'fetch failed: ' + e.message; }
-      out.tcp = await new Promise((resolve) => {
+      out.tcp = await within(new Promise((resolve) => {
         const s = net.connect({ host: u.hostname, port: Number(u.port || 5432) });
         const done = (v) => { try { s.destroy(); } catch { /* ignore */ } resolve(v); };
         s.setTimeout(6000);
         s.on('connect', () => done('connected'));
         s.on('timeout', () => done('timeout'));
         s.on('error', (e) => done(e.code || e.message));
-      });
-      try {
-        const r = await pool.query({ text: 'select 1 as ok', query_timeout: 8000 });
-        out.query = r.rows[0];
-      } catch (e) { out.query = 'query failed: ' + e.code + ' ' + e.message; }
+      }), 9000);
+      try { out.query = (await within(pool.query('select 1 as ok'), 12000)).rows?.[0] || 'no rows'; }
+      catch (e) { out.query = 'query failed: ' + (e.code || e.message); }
     } catch (e) { out.error = e.message; }
     return send(res, 200, out);
   }

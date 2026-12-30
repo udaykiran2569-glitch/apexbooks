@@ -1,0 +1,867 @@
+const API_BASE = "";
+const state = { user: null, view: "dashboard", accounts: [], categories: [], theme: localStorage.getItem("theme") || "light" };
+
+function money(n){ return new Intl.NumberFormat("en-IN",{style:"currency",currency:"INR",maximumFractionDigits:2}).format(Number(n||0)); }
+function fmtDate(iso){ if(!iso) return ""; const [y,m,d]=iso.split("-"); return `${d}-${m}-${y}`; }
+function esc(s){ return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+function toast(msg){ const t=document.querySelector("#toast"); if(!t) return; t.textContent=msg; t.classList.add("show"); setTimeout(()=>t.classList.remove("show"),3000); }
+async function api(path, opts={}){
+  const res = await fetch(API_BASE+path, {credentials:"include", ...opts});
+  const ct = res.headers.get("content-type")||"";
+  const data = ct.includes("application/json") ? await res.json() : await res.text();
+  if(!res.ok) throw {status:res.status,data};
+  return data;
+}
+
+function setTheme(t){ state.theme=t; localStorage.setItem("theme",t); document.documentElement.setAttribute("data-theme",t); }
+
+// ---------- Auth ----------
+function renderAuth(mode="login"){
+  const app=document.getElementById("app");
+  app.innerHTML = `
+  <div class="auth-wrap">
+    <div class="card auth-card">
+      <h2 style="margin-top:0">ApexBooks – My Money Manager</h2>
+      <p class="muted">Personal finance, the simple way.</p>
+      <div class="tabs">
+        <div class="tab ${mode==="login"?"active":""}" data-mode="login">Login</div>
+        <div class="tab ${mode==="register"?"active":""}" data-mode="register">Register</div>
+        <div class="tab ${mode==="recover"?"active":""}" data-mode="recover">Forgot password</div>
+      </div>
+      <div id="authBody"></div>
+    </div>
+  </div>`;
+  document.querySelectorAll(".tab").forEach(t=>t.addEventListener("click",()=>renderAuth(t.dataset.mode)));
+  const body=document.getElementById("authBody");
+  if(mode==="login"){
+    body.innerHTML = `
+      <label>Email</label><input class="input" id="aEmail" type="email">
+      <label>Password</label><input class="input" id="aPass" type="password">
+      <div style="margin-top:14px"><button class="btn primary" id="aSubmit" style="width:100%">Login</button></div>`;
+    document.getElementById("aSubmit").addEventListener("click", async ()=>{
+      try{
+        const d = await api("/api/auth/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({email:document.getElementById("aEmail").value,password:document.getElementById("aPass").value})});
+        state.user=d.user; await bootApp();
+      }catch(e){ toast(e.data?.error||"Login failed"); }
+    });
+  } else if(mode==="register"){
+    body.innerHTML = `
+      <label>Name</label><input class="input" id="aName">
+      <label>Email</label><input class="input" id="aEmail" type="email">
+      <label>Password</label><input class="input" id="aPass" type="password">
+      <label>Security question</label>
+      <select class="input" id="aQ">
+        <option>What is your mother's maiden name?</option>
+        <option>What was the name of your first pet?</option>
+        <option>What city were you born in?</option>
+      </select>
+      <label>Security answer</label><input class="input" id="aAns">
+      <div style="margin-top:14px"><button class="btn primary" id="aSubmit" style="width:100%">Create account</button></div>`;
+    document.getElementById("aSubmit").addEventListener("click", async ()=>{
+      try{
+        const d = await api("/api/auth/register",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+          name:document.getElementById("aName").value,
+          email:document.getElementById("aEmail").value,
+          password:document.getElementById("aPass").value,
+          securityQuestion:document.getElementById("aQ").value,
+          securityAnswer:document.getElementById("aAns").value
+        })});
+        state.user=d.user; await bootApp();
+      }catch(e){ toast(e.data?.error||"Registration failed"); }
+    });
+  } else {
+    body.innerHTML = `
+      <label>Email</label><input class="input" id="rEmail" type="email">
+      <button class="btn" id="rQBtn">Get security question</button>
+      <div id="rQ" class="muted" style="margin-top:8px"></div>
+      <label>Answer</label><input class="input" id="rAns">
+      <label>New password</label><input class="input" id="rPass" type="password">
+      <div style="margin-top:14px"><button class="btn primary" id="rReset" style="width:100%">Reset password</button></div>`;
+    document.getElementById("rQBtn").addEventListener("click", async ()=>{
+      try{ const d=await api("/api/auth/security-question",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({email:document.getElementById("rEmail").value})}); document.getElementById("rQ").textContent=d.question; }
+      catch(e){ toast(e.data?.error||"Failed"); }
+    });
+    document.getElementById("rReset").addEventListener("click", async ()=>{
+      try{ await api("/api/auth/reset",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({email:document.getElementById("rEmail").value,answer:document.getElementById("rAns").value,newPassword:document.getElementById("rPass").value})}); toast("Password reset. Please login."); renderAuth("login"); }
+      catch(e){ toast(e.data?.error||"Reset failed"); }
+    });
+  }
+}
+
+// ---------- App shell ----------
+const NAV = [
+  ["dashboard","Dashboard"],["transactions","Transactions"],["add","Add Transaction"],["accounts","My Accounts"],
+  ["bills","Bills & Receipts"],["income","Income"],["expenses","Expenses"],["budgets","Budgets"],
+  ["reports","Reports"],["reminders","Reminders"],["ai","AI Assistant"],["settings","Settings"]
+];
+
+function renderShell(){
+  const app=document.getElementById("app");
+  app.innerHTML = `
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">Apex<span>Books</span></div>
+      <div class="sub">My Money Manager</div>
+      ${NAV.map(([k,l])=>`<div class="nav-item" data-view="${k}">${l}</div>`).join("")}
+      <div style="margin-top:20px"><button class="btn ghost" id="themeToggle" style="width:100%">Toggle theme</button></div>
+    </aside>
+    <main class="main">
+      <div class="topbar">
+        <button class="btn menu-toggle" id="menuToggle">☰</button>
+        <h1 id="viewTitle">Dashboard</h1>
+        <div class="actions">
+          <button class="btn primary" id="quickAdd">+ Add transaction</button>
+        </div>
+      </div>
+      <div id="viewContent"></div>
+    </main>
+  </div>
+  <div class="modal-backdrop" id="modalBackdrop"><div class="modal" id="modal"></div></div>
+  <div class="toast" id="toast"></div>`;
+  document.querySelectorAll(".nav-item").forEach(n=>n.addEventListener("click",()=>navigate(n.dataset.view)));
+  document.getElementById("themeToggle").addEventListener("click",()=>setTheme(state.theme==="light"?"dark":"light"));
+  document.getElementById("menuToggle").addEventListener("click",()=>document.getElementById("sidebar").classList.toggle("open"));
+  document.getElementById("quickAdd").addEventListener("click",()=>navigate("add"));
+  setTheme(state.theme);
+  navigate("dashboard");
+}
+
+function navigate(view){
+  state.view=view;
+  document.querySelectorAll(".nav-item").forEach(n=>n.classList.toggle("active", n.dataset.view===view));
+  const title = NAV.find(x=>x[0]===view)?.[1]||view;
+  document.getElementById("viewTitle").textContent=title;
+  document.getElementById("sidebar").classList.remove("open");
+  renderView(view);
+}
+
+async function renderView(view){
+  const c=document.getElementById("viewContent");
+  c.innerHTML = `<div class="empty">Loading...</div>`;
+  try{
+    if(view==="dashboard") await renderDashboard(c);
+    else if(view==="transactions") await renderTransactions(c);
+    else if(view==="add") await renderAddTransaction(c);
+    else if(view==="accounts") await renderAccounts(c);
+    else if(view==="bills") await renderBills(c);
+    else if(view==="income") await renderIncome(c);
+    else if(view==="expenses") await renderExpenses(c);
+    else if(view==="budgets") await renderBudgets(c);
+    else if(view==="reports") await renderReports(c);
+    else if(view==="reminders") await renderReminders(c);
+    else if(view==="ai") await renderAI(c);
+    else if(view==="settings") await renderSettings(c);
+  }catch(e){ c.innerHTML=`<div class="card">Error: ${esc(e?.data?.error||e.message||e)}</div>`; }
+}
+
+// ---------- Dashboard ----------
+let charts={};
+function destroyCharts(){ Object.values(charts).forEach(ch=>{try{ch.destroy();}catch{}}); charts={}; }
+
+async function renderDashboard(c){
+  destroyCharts();
+  const d = await api("/api/dashboard");
+  const t=d.totals, mt=d.monthTotals;
+  c.innerHTML = `
+  <div class="grid cols-4">
+    <div class="card kpi"><div class="label">Available balance</div><div class="value">${money(d.available)}</div></div>
+    <div class="card kpi"><div class="label">Total income</div><div class="value">${money(t.Income+t.Refund)}</div></div>
+    <div class="card kpi"><div class="label">Total expenses</div><div class="value">${money(t.Expense)}</div></div>
+    <div class="card kpi"><div class="label">Savings balance</div><div class="value">${money(d.savings)}</div></div>
+  </div>
+  <div class="grid cols-4" style="margin-top:16px">
+    <div class="card kpi"><div class="label">Cash balance</div><div class="value">${money(d.cash)}</div></div>
+    <div class="card kpi"><div class="label">Bank balances</div><div class="value">${money(d.bank)}</div></div>
+    <div class="card kpi"><div class="label">UPI transaction total</div><div class="value">${money(d.upiTransactionTotal)}</div></div>
+    <div class="card kpi"><div class="label">Credit card outstanding</div><div class="value">${money(d.ccOutstanding)}</div></div>
+  </div>
+  <div class="grid cols-2" style="margin-top:16px">
+    <div class="card kpi"><div class="label">This month income</div><div class="value">${money(mt.Income+mt.Refund)}</div></div>
+    <div class="card kpi"><div class="label">This month expenses</div><div class="value">${money(mt.Expense)}</div></div>
+  </div>
+  <div class="grid cols-2" style="margin-top:16px">
+    <div class="card"><h3 class="section-title">Monthly spending</h3><div class="chart-box"><canvas id="chartMonthly"></canvas></div></div>
+    <div class="card"><h3 class="section-title">Income vs expense</h3><div class="chart-box"><canvas id="chartIE"></canvas></div></div>
+  </div>
+  <div class="grid cols-2" style="margin-top:16px">
+    <div class="card"><h3 class="section-title">Expense by category</h3><div class="chart-box"><canvas id="chartCat"></canvas></div></div>
+    <div class="card"><h3 class="section-title">Upcoming reminders</h3>${renderUpcoming(d.upcoming)}</div>
+  </div>
+  <div class="card" style="margin-top:16px"><h3 class="section-title">Recent transactions</h3>${renderTxTable(d.recent)}</div>`;
+  // charts
+  const labels = d.series.map(s=>s.month);
+  charts.monthly = new Chart(document.getElementById("chartMonthly"),{type:"line",data:{labels,datasets:[{label:"Expenses",data:d.series.map(s=>s.expense),borderColor:"#dc2626",tension:.3}]},options:{responsive:true,maintainAspectRatio:false}});
+  charts.ie = new Chart(document.getElementById("chartIE"),{type:"bar",data:{labels,datasets:[{label:"Income",data:d.series.map(s=>s.income),backgroundColor:"#16a34a"},{label:"Expense",data:d.series.map(s=>s.expense),backgroundColor:"#dc2626"}]},options:{responsive:true,maintainAspectRatio:false}});
+  const catLabels = d.categoryBreakdown.map(x=>x.category||"Uncategorized");
+  charts.cat = new Chart(document.getElementById("chartCat"),{type:"doughnut",data:{labels:catLabels,datasets:[{data:d.categoryBreakdown.map(x=>x.total)}]},options:{responsive:true,maintainAspectRatio:false}});
+}
+
+function renderUpcoming(list){
+  if(!list.length) return `<div class="empty">No upcoming reminders</div>`;
+  return `<table><thead><tr><th>Title</th><th>Due</th><th>Amount</th></tr></thead><tbody>`+
+    list.map(r=>`<tr><td>${esc(r.title)}</td><td>${fmtDate(r.dueDate)}</td><td>${r.amount!=null?money(r.amount):""}</td></tr>`).join("")+`</tbody></table>`;
+}
+
+function renderTxTable(list){
+  if(!list.length) return `<div class="empty">No transactions</div>`;
+  return `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Type</th><th>Category</th><th>Account</th><th>Merchant</th><th>Amount</th><th></th></tr></thead><tbody>`+
+    list.map(t=>`<tr>
+      <td>${fmtDate(t.date)}</td>
+      <td><span class="badge ${t.type.toLowerCase()}">${esc(t.type)}</span></td>
+      <td>${esc(t.categoryName||"-")}</td>
+      <td>${esc(t.accountName||"")}</td>
+      <td>${esc(t.merchant||t.description||"")}</td>
+      <td class="right">${money(t.amount)}</td>
+      <td><button class="btn ghost" data-edit-tx="${t.id}">Edit</button> <button class="btn ghost" data-del-tx="${t.id}">Del</button></td>
+    </tr>`).join("")+`</tbody></table></div>`;
+}
+
+// ---------- Transactions ----------
+async function renderTransactions(c){
+  state.accounts = await api("/api/accounts").then(d=>d.accounts);
+  state.categories = await api("/api/categories").then(d=>d.categories);
+  c.innerHTML = `
+  <div class="card">
+    <div class="flex" style="margin-bottom:12px">
+      <input class="input" id="txSearch" placeholder="Search amount, merchant, description..." style="max-width:320px">
+      <select class="input" id="txType" style="max-width:140px"><option value="">All types</option><option>Income</option><option>Expense</option><option>Transfer</option><option>Refund</option></select>
+      <select class="input" id="txAccount" style="max-width:160px"><option value="">All accounts</option>${state.accounts.map(a=>`<option value="${a.id}">${esc(a.name)}</option>`).join("")}</select>
+      <input class="input" id="txFrom" placeholder="From YYYY-MM-DD" style="max-width:150px">
+      <input class="input" id="txTo" placeholder="To YYYY-MM-DD" style="max-width:150px">
+      <button class="btn" id="txFilter">Filter</button>
+      <button class="btn primary" id="txAdd">+ Add</button>
+    </div>
+    <div id="txTable"></div>
+  </div>`;
+  const load = async ()=>{
+    const params = new URLSearchParams();
+    const s=document.getElementById("txSearch").value.trim(); if(s) params.set("search",s);
+    const tp=document.getElementById("txType").value; if(tp) params.set("type",tp);
+    const acc=document.getElementById("txAccount").value; if(acc) params.set("accountId",acc);
+    const f=document.getElementById("txFrom").value.trim(); if(f) params.set("from",f);
+    const t=document.getElementById("txTo").value.trim(); if(t) params.set("to",t);
+    const d = await api("/api/transactions?"+params.toString());
+    document.getElementById("txTable").innerHTML = renderTxTable(d.transactions);
+    window.attachTxActions();
+  };
+  document.getElementById("txFilter").addEventListener("click", load);
+  document.getElementById("txAdd").addEventListener("click", ()=>navigate("add"));
+  document.getElementById("txSearch").addEventListener("keydown", e=>{ if(e.key==="Enter") load(); });
+  await load();
+}
+
+function attachTxActions(){
+  document.querySelectorAll("[data-edit-tx]").forEach(b=>b.addEventListener("click",()=>openEditTransaction(Number(b.dataset.editTx))));
+  document.querySelectorAll("[data-del-tx]").forEach(b=>b.addEventListener("click", async ()=>{
+    if(!confirm("Delete this transaction?")) return;
+    await api("/api/transactions/"+b.dataset.delTx,{method:"DELETE"});
+    toast("Deleted");
+    renderView(state.view);
+  }));
+}
+
+async function openEditTransaction(id){
+  const d = await api("/api/transactions?limit=10000");
+  const tx = d.transactions.find(x=>x.id===id);
+  if(!tx){ toast("Not found"); return; }
+  openTxModal(tx);
+}
+
+// ---------- Add Transaction ----------
+async function renderAddTransaction(c, existing=null){
+  state.accounts = await api("/api/accounts").then(d=>d.accounts);
+  state.categories = await api("/api/categories").then(d=>d.categories);
+  const isEdit = !!existing;
+  c.innerHTML = `
+  <div class="card" style="max-width:820px">
+    <h3 class="section-title">${isEdit?"Edit transaction":"Add transaction"}</h3>
+    <div class="form-grid">
+      <div><label>Date</label><input class="input" id="tDate" type="date" value="${existing?existing.date:new Date().toISOString().slice(0,10)}"></div>
+      <div><label>Type</label><select class="input" id="tType">${["Income","Expense","Transfer","Refund"].map(x=>`<option ${ (existing?existing.type===x : x==="Expense") ?"selected":""}>${x}</option>`).join("")}</select></div>
+      <div><label>Amount (₹)</label><input class="input" id="tAmount" type="number" step="0.01" value="${existing?.amount||""}"></div>
+      <div><label>Category</label><select class="input" id="tCategory"><option value="">--</option>${state.categories.map(cat=>`<option value="${cat.id}" ${existing?.categoryId===cat.id?"selected":""}>${esc(cat.name)}</option>`).join("")}</select></div>
+      <div><label>Payment method</label><select class="input" id="tPM">${["Cash","UPI","Google Pay","PhonePe","Paytm","Bank transfer","Debit card","Credit card","Net banking"].map(x=>`<option ${existing?.paymentMethod===x?"selected":""}>${x}</option>`).join("")}</select></div>
+      <div><label>Account</label><select class="input" id="tAccount">${state.accounts.map(a=>`<option value="${a.id}" ${existing?.accountId===a.id?"selected":""}>${esc(a.name)}</option>`).join("")}</select></div>
+      <div id="toAccWrap" style="display:${existing?.type==="Transfer"?"block":"none"}"><label>To account</label><select class="input" id="tToAccount">${state.accounts.map(a=>`<option value="${a.id}" ${existing?.toAccountId===a.id?"selected":""}>${esc(a.name)}</option>`).join("")}</select></div>
+      <div><label>Merchant / recipient</label><input class="input" id="tMerchant" value="${esc(existing?.merchant||"")}"></div>
+      <div style="grid-column:1/-1"><label>Description</label><input class="input" id="tDesc" value="${esc(existing?.description||"")}"></div>
+      <div><label>Reference / transaction ID</label><input class="input" id="tRef" value="${esc(existing?.reference||"")}"></div>
+      <div style="grid-column:1/-1"><label>Notes</label><textarea class="input" id="tNotes">${esc(existing?.notes||"")}</textarea></div>
+    </div>
+    <div style="margin-top:14px;display:flex;gap:8px">
+      <button class="btn primary" id="tSave">${isEdit?"Update":"Save"}</button>
+      <button class="btn" id="tCancel">Cancel</button>
+    </div>
+  </div>`;
+  const typeSel=document.getElementById("tType");
+  const toWrap=document.getElementById("toAccWrap");
+  typeSel.addEventListener("change",()=>{ toWrap.style.display = typeSel.value==="Transfer"?"block":"none"; });
+  document.getElementById("tCancel").addEventListener("click",()=>navigate("transactions"));
+  document.getElementById("tSave").addEventListener("click", async ()=>{
+    const payload = {
+      date: document.getElementById("tDate").value,
+      type: typeSel.value,
+      amount: Number(document.getElementById("tAmount").value),
+      categoryId: document.getElementById("tCategory").value||null,
+      paymentMethod: document.getElementById("tPM").value,
+      accountId: Number(document.getElementById("tAccount").value),
+      toAccountId: typeSel.value==="Transfer"?Number(document.getElementById("tToAccount").value):null,
+      merchant: document.getElementById("tMerchant").value,
+      description: document.getElementById("tDesc").value,
+      reference: document.getElementById("tRef").value,
+      notes: document.getElementById("tNotes").value,
+    };
+    try{
+      if(isEdit){
+        await api("/api/transactions/"+existing.id,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+        toast("Updated"); navigate("transactions");
+      } else {
+        try {
+          await api("/api/transactions",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+          toast("Saved"); 
+          // reset form quickly
+          document.getElementById("tAmount").value="";
+          document.getElementById("tMerchant").value="";
+          document.getElementById("tDesc").value="";
+          document.getElementById("tRef").value="";
+          document.getElementById("tNotes").value="";
+        } catch(e){
+          if(e.status===409){
+            if(confirm("Possible duplicate transaction. Save anyway?")){
+              await api("/api/transactions",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...payload,force:true})});
+              toast("Saved"); 
+            }
+          } else throw e;
+        }
+      }
+    }catch(e){ toast(e.data?.error||"Save failed"); }
+  });
+}
+
+function openTxModal(tx){ navigate("add"); setTimeout(()=>{},50); /* fallback */ }
+// edit via re-render add with existing
+async function editTransaction(id){
+  const d = await api("/api/transactions?limit=10000");
+  const tx = d.transactions.find(x=>x.id===id);
+  const c=document.getElementById("viewContent");
+  await renderAddTransaction(c, tx);
+}
+
+// override attach to use editTransaction
+const _origAttach = attachTxActions;
+function attachTxActions2(){
+  document.querySelectorAll("[data-edit-tx]").forEach(b=>b.addEventListener("click",()=>editTransaction(Number(b.dataset.editTx))));
+  document.querySelectorAll("[data-del-tx]").forEach(b=>b.addEventListener("click", async ()=>{
+    if(!confirm("Delete this transaction?")) return;
+    await api("/api/transactions/"+b.dataset.delTx,{method:"DELETE"});
+    toast("Deleted");
+    renderView(state.view);
+  }));
+}
+// replace global function reference
+window.attachTxActions = attachTxActions2;
+
+// ---------- Accounts ----------
+async function renderAccounts(c){
+  const d = await api("/api/accounts");
+  state.accounts=d.accounts;
+  c.innerHTML = `
+  <div class="card">
+    <div class="flex" style="margin-bottom:12px">
+      <button class="btn primary" id="addAcc">+ Add account</button>
+    </div>
+    <div class="grid cols-3" id="accGrid"></div>
+  </div>
+  <div class="card" style="margin-top:16px">
+    <h3 class="section-title">Account transactions</h3>
+    <select class="input" id="accSelect" style="max-width:260px"><option value="">Select account</option>${state.accounts.map(a=>`<option value="${a.id}">${esc(a.name)}</option>`).join("")}</select>
+    <div id="accTx" style="margin-top:12px"></div>
+  </div>`;
+  const grid=document.getElementById("accGrid");
+  grid.innerHTML = state.accounts.map(a=>`
+    <div class="card kpi">
+      <div class="label">${esc(a.type)}</div>
+      <div style="font-weight:600">${esc(a.name)}</div>
+      <div class="value">${money(a.balance)}</div>
+      <div class="flex" style="margin-top:8px">
+        <button class="btn ghost" data-edit-acc="${a.id}">Edit</button>
+        <button class="btn ghost" data-del-acc="${a.id}">Delete</button>
+      </div>
+    </div>`).join("");
+  document.getElementById("addAcc").addEventListener("click",()=>openAccountModal());
+  document.querySelectorAll("[data-edit-acc]").forEach(b=>b.addEventListener("click",()=>openAccountModal(Number(b.dataset.editAcc))));
+  document.querySelectorAll("[data-del-acc]").forEach(b=>b.addEventListener("click", async ()=>{
+    if(!confirm("Delete account?")) return;
+    try{ await api("/api/accounts/"+b.dataset.delAcc,{method:"DELETE"}); toast("Deleted"); renderAccounts(c); }
+    catch(e){ toast(e.data?.error||"Failed"); }
+  }));
+  document.getElementById("accSelect").addEventListener("change", async (e)=>{
+    const id=e.target.value;
+    if(!id){ document.getElementById("accTx").innerHTML=""; return; }
+    const td = await api("/api/transactions?accountId="+id);
+    document.getElementById("accTx").innerHTML = renderTxTable(td.transactions);
+    attachTxActions2();
+  });
+}
+
+function openAccountModal(id=null){
+  const acc = id? state.accounts.find(a=>a.id===id):null;
+  const modal=document.getElementById("modal");
+  modal.innerHTML = `
+    <h2>${id?"Edit":"Add"} account</h2>
+    <label>Name</label><input class="input" id="mAccName" value="${esc(acc?.name||"")}">
+    <label>Type</label><select class="input" id="mAccType">${["Cash wallet","Savings bank account","Current bank account","UPI wallet","Credit card","Digital wallet","Other account"].map(x=>`<option ${acc?.type===x?"selected":""}>${x}</option>`).join("")}</select>
+    <label>Opening balance (₹)</label><input class="input" id="mAccBal" type="number" step="0.01" value="${acc?.openingBalance??0}">
+    <div style="margin-top:14px;display:flex;gap:8px">
+      <button class="btn primary" id="mAccSave">Save</button>
+      <button class="btn" id="mAccCancel">Cancel</button>
+    </div>`;
+  document.getElementById("modalBackdrop").classList.add("open");
+  document.getElementById("mAccCancel").addEventListener("click",closeModal);
+  document.getElementById("mAccSave").addEventListener("click", async ()=>{
+    const payload={name:document.getElementById("mAccName").value,type:document.getElementById("mAccType").value,openingBalance:Number(document.getElementById("mAccBal").value)};
+    try{
+      if(id) await api("/api/accounts/"+id,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+      else await api("/api/accounts",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+      toast("Saved"); closeModal(); renderView(state.view);
+    }catch(e){ toast(e.data?.error||"Failed"); }
+  });
+}
+
+// ---------- Bills ----------
+async function renderBills(c){
+  state.accounts = await api("/api/accounts").then(d=>d.accounts);
+  c.innerHTML = `
+  <div class="card">
+    <h3 class="section-title">Upload bill / receipt</h3>
+    <div class="dropzone" id="dropzone">Drag & drop or click to select image/PDF</div>
+    <input type="file" id="fileInput" accept="image/*,application/pdf" hidden>
+    <div class="form-grid" style="margin-top:12px">
+      <div><label>Title</label><input class="input" id="bTitle"></div>
+      <div><label>Category</label><input class="input" id="bCategory"></div>
+      <div><label>Merchant</label><input class="input" id="bMerchant"></div>
+      <div><label>Bill date</label><input class="input" id="bDate" type="date"></div>
+      <div><label>Amount (₹)</label><input class="input" id="bAmount" type="number" step="0.01"></div>
+      <div><label>Link transaction</label><select class="input" id="bTx"><option value="">None</option></select></div>
+    </div>
+    <div id="ocrStatus" class="muted" style="margin-top:8px"></div>
+    <img id="previewImg" class="preview-img hidden">
+    <div style="margin-top:12px"><button class="btn primary" id="bUpload">Upload</button></div>
+  </div>
+  <div class="card" style="margin-top:16px">
+    <div class="flex" style="margin-bottom:12px">
+      <input class="input" id="billSearch" placeholder="Search bills" style="max-width:240px">
+      <input class="input" id="billFrom" placeholder="From YYYY-MM-DD" style="max-width:150px">
+      <input class="input" id="billTo" placeholder="To YYYY-MM-DD" style="max-width:150px">
+      <button class="btn" id="billFilter">Filter</button>
+    </div>
+    <div id="billList" class="bill-grid"></div>
+  </div>`;
+  const drop=document.getElementById("dropzone");
+  const fileInput=document.getElementById("fileInput");
+  drop.addEventListener("click",()=>fileInput.click());
+  drop.addEventListener("dragover",e=>{e.preventDefault();drop.classList.add("drag");});
+  drop.addEventListener("dragleave",()=>drop.classList.remove("drag"));
+  drop.addEventListener("drop",e=>{e.preventDefault();drop.classList.remove("drag"); if(e.dataTransfer.files.length) handleFile(e.dataTransfer.files[0]);});
+  fileInput.addEventListener("change",()=>{ if(fileInput.files.length) handleFile(fileInput.files[0]); });
+  document.getElementById("bUpload").addEventListener("click", uploadBill);
+  document.getElementById("billFilter").addEventListener("click", loadBills);
+  // load tx options
+  const txs = await api("/api/transactions?limit=200").then(d=>d.transactions);
+  const sel=document.getElementById("bTx");
+  sel.innerHTML += txs.map(t=>`<option value="${t.id}">${fmtDate(t.date)} ${money(t.amount)} ${esc(t.merchant||t.description||"")}</option>`).join("");
+  await loadBills();
+}
+
+let currentFile=null;
+async function handleFile(file){
+  currentFile=file;
+  const drop=document.getElementById("dropzone");
+  drop.textContent=file.name;
+  const img=document.getElementById("previewImg");
+  if(file.type.startsWith("image/")){
+    const url=URL.createObjectURL(file);
+    img.src=url; img.classList.remove("hidden");
+  } else img.classList.add("hidden");
+  // OCR
+  if (window.pdfjsLib && !pdfjsLib.GlobalWorkerOptions.workerSrc) pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+  const status=document.getElementById("ocrStatus");
+  status.textContent="Extracting text...";
+  let text="";
+  try{
+    if(file.type.startsWith("image/") && window.Tesseract){
+      const r = await Tesseract.recognize(file, "eng");
+      text = r.data.text || "";
+    } else if(file.type==="application/pdf" && window.pdfjsLib){
+      const buf = await file.arrayBuffer();
+      const pdf = await pdfjsLib.getDocument({data:buf}).promise;
+      for(let i=1;i<=Math.min(pdf.numPages,5);i++){
+        const page=await pdf.getPage(i);
+        const tc=await page.getTextContent();
+        text += tc.items.map(x=>x.str).join(" ")+"\n";
+      }
+    }
+  }catch(err){ console.error(err); }
+  status.textContent = text ? "OCR complete" : "No text extracted";
+  // parse
+  if(text){
+    document.getElementById("bTitle").value = document.getElementById("bTitle").value || file.name.replace(/\.[^.]+$/,"");
+    // amount
+    const amtMatch = text.match(/(?:total|amount|grand total|rs\.?|₹)\s*[:\-]?\s*([\d,]+\.\d{2}|[\d,]+)/i);
+    if(amtMatch) document.getElementById("bAmount").value = amtMatch[1].replace(/,/g,"");
+    // date
+    const dateMatch = text.match(/(\d{1,2})[-\/](\d{1,2})[-\/](\d{2,4})/);
+    if(dateMatch){
+      let [_,dd,mm,yyyy]=dateMatch;
+      if(yyyy.length===2) yyyy="20"+yyyy;
+      document.getElementById("bDate").value = `${yyyy}-${mm.padStart(2,"0")}-${dd.padStart(2,"0")}`;
+    }
+    // merchant: first non-empty line
+    const lines=text.split(/\n/).map(x=>x.trim()).filter(Boolean);
+    if(lines.length && !document.getElementById("bMerchant").value) document.getElementById("bMerchant").value = lines[0].slice(0,60);
+  }
+  window.__extractedText = text;
+}
+
+async function uploadBill(){
+  if(!currentFile){ toast("Select a file first"); return; }
+  const form=new FormData();
+  form.append("file",currentFile);
+  form.append("title",document.getElementById("bTitle").value || currentFile.name);
+  form.append("category",document.getElementById("bCategory").value);
+  form.append("merchant",document.getElementById("bMerchant").value);
+  form.append("billDate",document.getElementById("bDate").value);
+  form.append("amount",document.getElementById("bAmount").value);
+  form.append("transactionId",document.getElementById("bTx").value);
+  form.append("extractedText",window.__extractedText||"");
+  try{
+    await api("/api/bills",{method:"POST",body:form});
+    toast("Uploaded");
+    currentFile=null;
+    document.getElementById("dropzone").textContent="Drag & drop or click to select image/PDF";
+    document.getElementById("previewImg").classList.add("hidden");
+    await loadBills();
+  }catch(e){ toast(e.data?.error||"Upload failed"); }
+}
+
+async function loadBills(){
+  const params=new URLSearchParams();
+  const s=document.getElementById("billSearch")?.value?.trim(); if(s) params.set("search",s);
+  const f=document.getElementById("billFrom")?.value?.trim(); if(f) params.set("from",f);
+  const t=document.getElementById("billTo")?.value?.trim(); if(t) params.set("to",t);
+  const d = await api("/api/bills?"+params.toString());
+  const list=document.getElementById("billList");
+  if(!d.bills.length){ list.innerHTML=`<div class="empty">No bills</div>`; return; }
+  list.innerHTML = d.bills.map(b=>`
+    <div class="bill-card">
+      ${b.fileType?.startsWith("image/")?`<img src="/api/bills/${b.id}/file">`:`<iframe src="/api/bills/${b.id}/file"></iframe>`}
+      <div style="margin-top:8px;font-weight:600">${esc(b.title)}</div>
+      <div class="muted" style="font-size:12px">${esc(b.merchant||"")} ${b.billDate?fmtDate(b.billDate):""}</div>
+      <div>${b.amount!=null?money(b.amount):""}</div>
+      <div class="flex" style="margin-top:6px">
+        <button class="btn ghost" onclick="window.open('/api/bills/${b.id}/file','_blank')">Open</button>
+        <button class="btn ghost" data-del-bill="${b.id}">Delete</button>
+      </div>
+    </div>`).join("");
+  document.querySelectorAll("[data-del-bill]").forEach(btn=>btn.addEventListener("click", async ()=>{
+    if(!confirm("Delete bill?")) return;
+    await api("/api/bills/"+btn.dataset.delBill,{method:"DELETE"});
+    toast("Deleted"); loadBills();
+  }));
+}
+
+// ---------- Income / Expenses ----------
+async function renderIncome(c){ await renderTypeView(c,"Income"); }
+async function renderExpenses(c){ await renderTypeView(c,"Expense"); }
+async function renderTypeView(c,type){
+  const d = await api("/api/transactions?type="+type+"&limit=100000");
+  c.innerHTML = `<div class="card"><h3 class="section-title">${type} records</h3>${renderTxTable(d.transactions)}</div>`;
+  // add total
+  const total = d.transactions.reduce((s,t)=>s+Number(t.amount),0);
+  c.insertAdjacentHTML("afterbegin", `<div class="card kpi" style="margin-bottom:16px"><div class="label">Total ${type}</div><div class="value">${money(total)}</div></div>`);
+  attachTxActions2();
+}
+
+// ---------- Budgets ----------
+async function renderBudgets(c){
+  const now=new Date();
+  const month=now.getMonth()+1, year=now.getFullYear();
+  const d = await api(`/api/budgets?month=${month}&year=${year}`);
+  const txs = await api(`/api/transactions?from=${year}-${String(month).padStart(2,"0")}-01&to=${year}-${String(month).padStart(2,"0")}-31&type=Expense`);
+  // used by category
+  const usedMap={};
+  let totalUsed=0;
+  for(const t of txs.transactions){ const cat=t.categoryName||"Uncategorized"; usedMap[cat]=(usedMap[cat]||0)+Number(t.amount); totalUsed+=Number(t.amount); }
+  c.innerHTML = `
+  <div class="card">
+    <h3 class="section-title">Monthly budgets (${month}-${year})</h3>
+    <div class="form-grid">
+      <div><label>Category</label><input class="input" id="bCat" placeholder="e.g. Food & groceries or Overall"></div>
+      <div><label>Limit (₹)</label><input class="input" id="bLimit" type="number"></div>
+    </div>
+    <div style="margin-top:10px"><button class="btn primary" id="bAdd">Set budget</button></div>
+  </div>
+  <div class="card" style="margin-top:16px">
+    <div id="budgetList"></div>
+  </div>`;
+  const renderList=()=>{
+    const list=document.getElementById("budgetList");
+    if(!d.budgets.length){ list.innerHTML=`<div class="empty">No budgets set</div>`; return; }
+    list.innerHTML = d.budgets.map(b=>{
+      const used = b.category==="Overall" ? totalUsed : (usedMap[b.category]||0);
+      const pct = b.limitAmount>0 ? (used/b.limitAmount*100) : 0;
+      const color = pct>=100?"var(--danger)":pct>=80?"var(--warning)":"var(--success)";
+      return `<div style="margin-bottom:14px">
+        <div class="flex" style="justify-content:space-between"><strong>${esc(b.category)}</strong><span>${money(used)} / ${money(b.limitAmount)}</span></div>
+        <div style="background:var(--surface2);border-radius:999px;height:10px;margin-top:6px;overflow:hidden"><div style="width:${Math.min(pct,100)}%;background:${color};height:100%"></div></div>
+        <div class="muted" style="font-size:12px;margin-top:4px">${pct.toFixed(0)}% used ${pct>=80?"- Alert":""}</div>
+        <button class="btn ghost" data-del-budget="${b.id}" style="margin-top:4px">Delete</button>
+      </div>`;
+    }).join("");
+    document.querySelectorAll("[data-del-budget]").forEach(btn=>btn.addEventListener("click", async ()=>{
+      await api("/api/budgets/"+btn.dataset.delBudget,{method:"DELETE"});
+      toast("Deleted"); renderBudgets(c);
+    }));
+  };
+  renderList();
+  document.getElementById("bAdd").addEventListener("click", async ()=>{
+    try{
+      await api("/api/budgets",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({month,year,category:document.getElementById("bCat").value,limitAmount:Number(document.getElementById("bLimit").value)})});
+      toast("Saved"); renderBudgets(c);
+    }catch(e){ toast(e.data?.error||"Failed"); }
+  });
+}
+
+// ---------- Reports ----------
+async function renderReports(c){
+  const today=new Date().toISOString().slice(0,10);
+  const first=new Date(new Date().getFullYear(),new Date().getMonth(),1).toISOString().slice(0,10);
+  c.innerHTML = `
+  <div class="card">
+    <h3 class="section-title">Reports & analytics</h3>
+    <div class="flex" style="margin-bottom:12px">
+      <input class="input" id="rFrom" value="${first}" style="max-width:160px">
+      <input class="input" id="rTo" value="${today}" style="max-width:160px">
+      <button class="btn" id="rRun">Run</button>
+      <button class="btn" id="rCsv">Export CSV</button>
+      <button class="btn" id="rXlsx">Export Excel</button>
+      <button class="btn" id="rPdf">Export PDF</button>
+    </div>
+    <div id="rSummary"></div>
+    <div class="grid cols-2" style="margin-top:16px">
+      <div><h4>By category</h4><div id="rCat"></div></div>
+      <div><h4>By payment method</h4><div id="rPay"></div></div>
+    </div>
+    <div style="margin-top:16px"><h4>Daily</h4><div id="rDay"></div></div>
+  </div>`;
+  const run=async()=>{
+    const from=document.getElementById("rFrom").value, to=document.getElementById("rTo").value;
+    const d=await api(`/api/reports/summary?from=${from}&to=${to}`);
+    const t=d.totals;
+    document.getElementById("rSummary").innerHTML = `<div class="grid cols-4">
+      <div class="card kpi"><div class="label">Income</div><div class="value">${money(t.Income+t.Refund)}</div></div>
+      <div class="card kpi"><div class="label">Expenses</div><div class="value">${money(t.Expense)}</div></div>
+      <div class="card kpi"><div class="label">Transfers</div><div class="value">${money(t.Transfer)}</div></div>
+      <div class="card kpi"><div class="label">Net</div><div class="value">${money((t.Income+t.Refund)-t.Expense)}</div></div>
+    </div>`;
+    document.getElementById("rCat").innerHTML = tableFrom(d.byCategory,["category","type","total"]);
+    document.getElementById("rPay").innerHTML = tableFrom(d.byPayment,["paymentMethod","count","total"]);
+    document.getElementById("rDay").innerHTML = tableFrom(d.byDay,["date","income","expense"]);
+    window.__reportData=d;
+    window.__reportRange={from,to};
+  };
+  document.getElementById("rRun").addEventListener("click", run);
+  document.getElementById("rCsv").addEventListener("click", ()=>exportCSV());
+  document.getElementById("rXlsx").addEventListener("click", ()=>exportXLSX());
+  document.getElementById("rPdf").addEventListener("click", ()=>window.print());
+  await run();
+}
+
+function tableFrom(rows, cols){
+  if(!rows.length) return `<div class="empty">No data</div>`;
+  return `<div class="table-wrap"><table><thead><tr>${cols.map(c=>`<th>${c}</th>`).join("")}</tr></thead><tbody>`+
+    rows.map(r=>`<tr>${cols.map(c=>`<td>${c.includes("total")||c==="income"||c==="expense"?money(r[c]):esc(r[c])}</td>`).join("")}</tr>`).join("")+`</tbody></table></div>`;
+}
+
+function exportCSV(){
+  const d=window.__reportData; if(!d) return;
+  const rows=[["Type","Category/Payment/Date","Amount"]];
+  for(const r of d.byCategory) rows.push([r.type, r.category, r.total]);
+  const csv = rows.map(r=>r.map(x=>`"${String(x).replace(/"/g,'""')}"`).join(",")).join("\n");
+  const blob=new Blob([csv],{type:"text/csv"});
+  const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download="apexbooks-report.csv"; a.click();
+}
+
+function exportXLSX(){
+  // Use SheetJS if available, else fallback CSV
+  if(window.XLSX){
+    const d=window.__reportData;
+    const wb=XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(d.byCategory), "ByCategory");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(d.byPayment), "ByPayment");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(d.byDay), "Daily");
+    XLSX.writeFile(wb, "apexbooks-report.xlsx");
+  } else {
+    // load sheetjs
+    const s=document.createElement("script");
+    s.src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js";
+    s.onload=exportXLSX;
+    document.head.appendChild(s);
+  }
+}
+
+// ---------- Reminders ----------
+async function renderReminders(c){
+  const d = await api("/api/reminders");
+  c.innerHTML = `
+  <div class="card">
+    <h3 class="section-title">Reminders & recurring payments</h3>
+    <div class="form-grid">
+      <div><label>Title</label><input class="input" id="rmTitle"></div>
+      <div><label>Category</label><input class="input" id="rmCat"></div>
+      <div><label>Amount</label><input class="input" id="rmAmt" type="number"></div>
+      <div><label>Account</label><select class="input" id="rmAcc"><option value="">None</option>${state.accounts?state.accounts.map(a=>`<option value="${a.id}">${esc(a.name)}</option>`).join(""):""}</select></div>
+      <div><label>Frequency</label><select class="input" id="rmFreq"><option value="once">Once</option><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option><option value="yearly">Yearly</option></select></div>
+      <div><label>Due date</label><input class="input" id="rmDue" type="date"></div>
+      <div><label>Remind days before</label><input class="input" id="rmDays" type="number" value="3"></div>
+    </div>
+    <div style="margin-top:10px"><button class="btn primary" id="rmAdd">Add reminder</button></div>
+  </div>
+  <div class="card" style="margin-top:16px" id="rmList"></div>`;
+  if(!state.accounts.length) state.accounts = await api("/api/accounts").then(d=>d.accounts);
+  document.getElementById("rmAcc").innerHTML = `<option value="">None</option>`+state.accounts.map(a=>`<option value="${a.id}">${esc(a.name)}</option>`).join("");
+  const list=document.getElementById("rmList");
+  const renderList=()=>{
+    if(!d.reminders.length){ list.innerHTML=`<div class="empty">No reminders</div>`; return; }
+    list.innerHTML = `<div class="table-wrap"><table><thead><tr><th>Title</th><th>Due</th><th>Frequency</th><th>Amount</th><th>Status</th><th></th></tr></thead><tbody>`+
+      d.reminders.map(r=>`<tr>
+        <td>${esc(r.title)}</td><td>${fmtDate(r.dueDate)}</td><td>${esc(r.frequency)}</td><td>${r.amount!=null?money(r.amount):""}</td>
+        <td>${r.paid?"Paid":"Pending"}</td>
+        <td>
+          ${!r.paid?`<button class="btn ghost" data-paid="${r.id}">Mark paid</button>`:""}
+          <button class="btn ghost" data-del-rem="${r.id}">Delete</button>
+        </td>
+      </tr>`).join("")+`</tbody></table></div>`;
+    document.querySelectorAll("[data-paid]").forEach(b=>b.addEventListener("click", async ()=>{
+      await api("/api/reminders/"+b.dataset.paid+"/paid",{method:"POST"});
+      toast("Marked paid"); renderReminders(c);
+    }));
+    document.querySelectorAll("[data-del-rem]").forEach(b=>b.addEventListener("click", async ()=>{
+      if(!confirm("Delete reminder?")) return;
+      await api("/api/reminders/"+b.dataset.delRem,{method:"DELETE"});
+      toast("Deleted"); renderReminders(c);
+    }));
+  };
+  renderList();
+  document.getElementById("rmAdd").addEventListener("click", async ()=>{
+    try{
+      await api("/api/reminders",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+        title:document.getElementById("rmTitle").value,
+        category:document.getElementById("rmCat").value,
+        amount:document.getElementById("rmAmt").value?Number(document.getElementById("rmAmt").value):null,
+        accountId:document.getElementById("rmAcc").value||null,
+        frequency:document.getElementById("rmFreq").value,
+        dueDate:document.getElementById("rmDue").value,
+        remindDaysBefore:Number(document.getElementById("rmDays").value||3)
+      })});
+      toast("Saved"); renderReminders(c);
+    }catch(e){ toast(e.data?.error||"Failed"); }
+  });
+}
+
+// ---------- AI ----------
+async function renderAI(c){
+  c.innerHTML = `
+  <div class="card">
+    <h3 class="section-title">AI Personal Finance Assistant</h3>
+    <div id="aiChat" style="min-height:200px;max-height:400px;overflow:auto;background:var(--surface2);border-radius:10px;padding:12px;margin-bottom:12px"></div>
+    <div class="flex">
+      <input class="input" id="aiQ" placeholder="Ask about your finances..." style="flex:1">
+      <button class="btn primary" id="aiAsk">Ask</button>
+    </div>
+    <div class="muted" style="margin-top:8px;font-size:12px">Examples: How much did I spend this month? Where did most of my money go? Show all transactions above ₹1,000.</div>
+  </div>`;
+  const ask=async()=>{
+    const q=document.getElementById("aiQ").value.trim();
+    if(!q) return;
+    const chat=document.getElementById("aiChat");
+    chat.innerHTML += `<div style="margin-bottom:8px"><strong>You:</strong> ${esc(q)}</div>`;
+    try{
+      const d=await api("/api/ai",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({question:q})});
+      chat.innerHTML += `<div style="margin-bottom:12px"><strong>Assistant:</strong> ${esc(d.answer)}</div>`;
+    }catch(e){ chat.innerHTML += `<div style="margin-bottom:12px;color:var(--danger)">Error</div>`; }
+    document.getElementById("aiQ").value="";
+    chat.scrollTop=chat.scrollHeight;
+  };
+  document.getElementById("aiAsk").addEventListener("click", ask);
+  document.getElementById("aiQ").addEventListener("keydown", e=>{ if(e.key==="Enter") ask(); });
+}
+
+// ---------- Settings ----------
+async function renderSettings(c){
+  c.innerHTML = `
+  <div class="card">
+    <h3 class="section-title">Settings</h3>
+    <div class="grid cols-2">
+      <div>
+        <h4>Demo data</h4>
+        <button class="btn" id="loadDemo">Load sample demo records</button>
+        <button class="btn danger" id="clearDemo" style="margin-left:8px">Clear demo data</button>
+      </div>
+      <div>
+        <h4>Backup & restore</h4>
+        <button class="btn" id="exportData">Export all records (JSON)</button>
+        <input type="file" id="importFile" accept="application/json" hidden>
+        <button class="btn" id="importBtn" style="margin-left:8px">Import records</button>
+      </div>
+      <div>
+        <h4>Theme</h4>
+        <button class="btn" id="themeLight">Light</button>
+        <button class="btn" id="themeDark">Dark</button>
+      </div>
+      <div>
+        <h4>Danger zone</h4>
+        <button class="btn danger" id="deleteAccount">Delete my account</button>
+      </div>
+    </div>
+  </div>`;
+  document.getElementById("loadDemo").addEventListener("click", async ()=>{ await api("/api/demo/load",{method:"POST"}); toast("Demo data loaded"); });
+  document.getElementById("clearDemo").addEventListener("click", async ()=>{ if(!confirm("Clear demo data?")) return; await api("/api/demo/clear",{method:"POST"}); toast("Demo data cleared"); });
+  document.getElementById("exportData").addEventListener("click", async ()=>{
+    const d=await api("/api/export");
+    const blob=new Blob([JSON.stringify(d,null,2)],{type:"application/json"});
+    const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download="apexbooks-backup.json"; a.click();
+  });
+  document.getElementById("importBtn").addEventListener("click",()=>document.getElementById("importFile").click());
+  document.getElementById("importFile").addEventListener("change", async (e)=>{
+    const file=e.target.files[0]; if(!file) return;
+    if(!confirm("Import will replace all current data. Continue?")) return;
+    const text=await file.text();
+    await api("/api/import",{method:"POST",headers:{"Content-Type":"application/json"},body:text});
+    toast("Imported"); renderView(state.view);
+  });
+  document.getElementById("themeLight").addEventListener("click",()=>setTheme("light"));
+  document.getElementById("themeDark").addEventListener("click",()=>setTheme("dark"));
+  document.getElementById("deleteAccount").addEventListener("click", async ()=>{
+    if(!confirm("Delete account and all data permanently?")) return;
+    await api("/api/account",{method:"DELETE"});
+    state.user=null; renderAuth("login");
+  });
+}
+
+// ---------- Modal ----------
+function closeModal(){ document.getElementById("modalBackdrop").classList.remove("open"); }
+
+// ---------- Boot ----------
+async function bootApp(){
+  try { const d=await api("/api/me"); state.user=d.user; } catch { state.user=null; }
+  if(!state.user){ renderAuth("login"); return; }
+  state.accounts = await api("/api/accounts").then(d=>d.accounts).catch(()=>[]);
+  state.categories = await api("/api/categories").then(d=>d.categories).catch(()=>[]);
+  renderShell();
+}
+// attachTxActions alias
+window.attachTxActions = () => { if(window.attachTxActions2) window.attachTxActions2(); };
+
+setTheme(state.theme);
+bootApp();

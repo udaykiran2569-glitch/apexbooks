@@ -12,6 +12,7 @@ RUN mkdir -p /app/data
 ENV APEX_DATA_DIR=/app/data
 
 ENV APEX_PORT=3000
+USER root
 EXPOSE 3000
 
 CMD ["bun", "run", "server.ts"]

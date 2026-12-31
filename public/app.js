@@ -90,37 +90,58 @@ function renderAuth(mode="login"){
 
 // ---------- App shell ----------
 const NAV = [
-  ["dashboard","Dashboard"],["transactions","Transactions"],["add","Add Transaction"],["accounts","My Accounts"],
-  ["bills","Bills & Receipts"],["income","Income"],["expenses","Expenses"],["budgets","Budgets"],
-  ["reports","Reports"],["reminders","Reminders"],["ai","AI Assistant"],["settings","Settings"]
+  ["dashboard","Dashboard","📊"],["transactions","Transactions","💸"],["add","Add Transaction","➕"],["accounts","My Accounts","🏦"],
+  ["bills","Bills & Receipts","🧾"],["income","Income","📈"],["expenses","Expenses","📉"],["budgets","Budgets","🎯"],
+  ["investments","Investments","💼"],["mtf","MTF","⚖️"],["daytrading","Day Trading","⚡"],["import","Smart Import","📥"],
+  ["reports","Reports","📑"],["reminders","Reminders","⏰"],["ai","AI Assistant","🤖"],["settings","Settings","⚙️"]
 ];
 
 function renderShell(){
   const app=document.getElementById("app");
+  if(localStorage.getItem("navCollapsed")==="1") document.body.classList.add("nav-collapsed");
   app.innerHTML = `
   <div class="app-shell">
     <aside class="sidebar" id="sidebar">
-      <div class="brand">Apex<span>Books</span></div>
-      <div class="sub">My Money Manager</div>
-      ${NAV.map(([k,l])=>`<div class="nav-item" data-view="${k}">${l}</div>`).join("")}
-      <div style="margin-top:20px"><button class="btn ghost" id="themeToggle" style="width:100%">Toggle theme</button></div>
+      <div class="brand-row">
+        <div>
+          <div class="brand">Apex<span>Books</span></div>
+          <div class="sub">My Money Manager</div>
+        </div>
+        <button class="btn ghost collapse-btn" id="collapseBtn" title="Collapse sidebar">«</button>
+      </div>
+      ${NAV.map(([k,l,ic])=>`<div class="nav-item" data-view="${k}" title="${l}"><span class="ico">${ic}</span><span class="nav-label">${l}</span></div>`).join("")}
+      <div style="margin-top:20px"><button class="btn ghost theme-btn" id="themeToggle" style="width:100%"><span class="ico">🌓</span><span class="nav-label">Toggle theme</span></button></div>
     </aside>
     <main class="main">
       <div class="topbar">
         <button class="btn menu-toggle" id="menuToggle">☰</button>
         <h1 id="viewTitle">Dashboard</h1>
         <div class="actions">
-          <button class="btn primary" id="quickAdd">+ Add transaction</button>
+          <button class="btn primary" id="quickAdd" style="display:none">+ Add transaction</button>
         </div>
       </div>
       <div id="viewContent"></div>
     </main>
   </div>
+  <nav class="bottom-nav" id="bottomNav">
+    <div class="bn-item" data-view="dashboard"><span>📊</span>Home</div>
+    <div class="bn-item" data-view="transactions"><span>💸</span>Transactions</div>
+    <div class="bn-item bn-add" data-view="add"><span>＋</span>Add</div>
+    <div class="bn-item" data-view="investments"><span>💼</span>Invest</div>
+    <div class="bn-item" id="bnMenu"><span>☰</span>Menu</div>
+  </nav>
   <div class="modal-backdrop" id="modalBackdrop"><div class="modal" id="modal"></div></div>
   <div class="toast" id="toast"></div>`;
   document.querySelectorAll(".nav-item").forEach(n=>n.addEventListener("click",()=>navigate(n.dataset.view)));
+  document.querySelectorAll(".bn-item[data-view]").forEach(n=>n.addEventListener("click",()=>navigate(n.dataset.view)));
+  document.getElementById("bnMenu").addEventListener("click",()=>document.getElementById("sidebar").classList.toggle("open"));
   document.getElementById("themeToggle").addEventListener("click",()=>setTheme(state.theme==="light"?"dark":"light"));
   document.getElementById("menuToggle").addEventListener("click",()=>document.getElementById("sidebar").classList.toggle("open"));
+  document.getElementById("collapseBtn").addEventListener("click",()=>{
+    const collapsed=document.body.classList.toggle("nav-collapsed");
+    localStorage.setItem("navCollapsed", collapsed?"1":"0");
+    document.getElementById("collapseBtn").textContent = collapsed?"»":"«";
+  });
   document.getElementById("quickAdd").addEventListener("click",()=>navigate("add"));
   setTheme(state.theme);
   navigate("dashboard");
@@ -129,6 +150,7 @@ function renderShell(){
 function navigate(view){
   state.view=view;
   document.querySelectorAll(".nav-item").forEach(n=>n.classList.toggle("active", n.dataset.view===view));
+  document.querySelectorAll(".bn-item[data-view]").forEach(n=>n.classList.toggle("active", n.dataset.view===view));
   const title = NAV.find(x=>x[0]===view)?.[1]||view;
   document.getElementById("viewTitle").textContent=title;
   const qa=document.getElementById("quickAdd"); if(qa) qa.style.display = view==="add" ? "" : "none";
@@ -151,6 +173,10 @@ async function renderView(view){
     else if(view==="reports") await renderReports(c);
     else if(view==="reminders") await renderReminders(c);
     else if(view==="ai") await renderAI(c);
+    else if(view==="investments") await renderInvestments(c);
+    else if(view==="mtf") await renderMTF(c);
+    else if(view==="daytrading") await renderDayTrading(c);
+    else if(view==="import") await renderImport(c);
     else if(view==="settings") await renderSettings(c);
   }catch(e){ c.innerHTML=`<div class="card">Error: ${esc(e?.data?.error||e.message||e)}</div>`; }
 }
@@ -297,6 +323,20 @@ async function renderAddTransaction(c, existing=null){
   const typeSel=document.getElementById("tType");
   const toWrap=document.getElementById("toAccWrap");
   typeSel.addEventListener("change",()=>{ toWrap.style.display = typeSel.value==="Transfer"?"block":"none"; });
+  if(!isEdit){
+    const suggestCat=async()=>{
+      if(document.getElementById("tCategory").value) return;
+      const text=((document.getElementById("tMerchant").value||"")+" "+(document.getElementById("tDesc").value||"")).trim();
+      if(!text) return;
+      try{
+        const kind=(typeSel.value==="Income"||typeSel.value==="Refund")?"income":"expense";
+        const d=await api("/api/categories/suggest?kind="+kind+"&text="+encodeURIComponent(text));
+        if(d.categoryId && !document.getElementById("tCategory").value) document.getElementById("tCategory").value=d.categoryId;
+      }catch{}
+    };
+    document.getElementById("tMerchant").addEventListener("blur", suggestCat);
+    document.getElementById("tDesc").addEventListener("blur", suggestCat);
+  }
   document.getElementById("tCancel").addEventListener("click",()=>navigate("transactions"));
   document.getElementById("tSave").addEventListener("click", async ()=>{
     const payload = {
@@ -587,33 +627,45 @@ async function renderTypeView(c,type){
 async function renderBudgets(c){
   const now=new Date();
   const month=now.getMonth()+1, year=now.getFullYear();
-  const d = await api(`/api/budgets?month=${month}&year=${year}`);
-  const txs = await api(`/api/transactions?from=${year}-${String(month).padStart(2,"0")}-01&to=${year}-${String(month).padStart(2,"0")}-31&type=Expense`);
-  // used by category
-  const usedMap={};
-  let totalUsed=0;
+  const d = await api("/api/budgets");
+  const cats = await api("/api/categories").then(x=>x.categories).catch(()=>[]);
+  const monthStr=String(month).padStart(2,"0");
+  const lastDay=new Date(year, month, 0).getDate();
+  const txs = await api(`/api/transactions?from=${year}-${monthStr}-01&to=${year}-${monthStr}-${lastDay}&type=Expense`);
+  const yearTxs = await api(`/api/transactions?from=${year}-01-01&to=${year}-12-31&type=Expense`);
+  const usedMap={}, yearMap={};
+  let totalUsed=0, totalYear=0;
   for(const t of txs.transactions){ const cat=t.categoryName||"Uncategorized"; usedMap[cat]=(usedMap[cat]||0)+Number(t.amount); totalUsed+=Number(t.amount); }
+  for(const t of yearTxs.transactions){ const cat=t.categoryName||"Uncategorized"; yearMap[cat]=(yearMap[cat]||0)+Number(t.amount); totalYear+=Number(t.amount); }
+  const budgets = d.budgets.filter(b => (b.month===month && b.year===year) || (b.month===0 && b.year===year));
+  const targets = await api("/api/targets").then(x=>x.targets).catch(()=>({}));
   c.innerHTML = `
   <div class="card">
-    <h3 class="section-title">Monthly budgets (${month}-${year})</h3>
+    <h3 class="section-title">Budgets (${monthStr}-${year})</h3>
     <div class="form-grid">
-      <div><label>Category</label><input class="input" id="bCat" placeholder="e.g. Food & groceries or Overall"></div>
-      <div><label>Limit (₹)</label><input class="input" id="bLimit" type="number"></div>
+      <div><label>Budget period</label><select class="input" id="bPeriod"><option value="monthly">Monthly</option><option value="yearly">Yearly (${year})</option></select></div>
+      <div><label>Category</label><input class="input" id="bCat" list="bCatList" placeholder="e.g. Food & groceries or Overall"><datalist id="bCatList"><option value="Overall">${cats.map(x=>`<option value="${esc(x.name)}">`).join("")}</datalist></div>
+      <div><label>Limit (₹)</label><input class="input" id="bLimit" type="number" step="0.01"></div>
     </div>
     <div style="margin-top:10px"><button class="btn primary" id="bAdd">Set budget</button></div>
   </div>
   <div class="card" style="margin-top:16px">
     <div id="budgetList"></div>
+  </div>
+  <div class="card" style="margin-top:16px">
+    <h3 class="section-title">Savings & investment targets</h3>
+    <div class="grid cols-3" id="targetGrid"></div>
   </div>`;
   const renderList=()=>{
     const list=document.getElementById("budgetList");
-    if(!d.budgets.length){ list.innerHTML=`<div class="empty">No budgets set</div>`; return; }
-    list.innerHTML = d.budgets.map(b=>{
-      const used = b.category==="Overall" ? totalUsed : (usedMap[b.category]||0);
+    if(!budgets.length){ list.innerHTML=`<div class="empty">No budgets set</div>`; return; }
+    list.innerHTML = budgets.map(b=>{
+      const yearly = b.month===0;
+      const used = yearly ? (b.category==="Overall" ? totalYear : (yearMap[b.category]||0)) : (b.category==="Overall" ? totalUsed : (usedMap[b.category]||0));
       const pct = b.limitAmount>0 ? (used/b.limitAmount*100) : 0;
       const color = pct>=100?"var(--danger)":pct>=80?"var(--warning)":"var(--success)";
       return `<div style="margin-bottom:14px">
-        <div class="flex" style="justify-content:space-between"><strong>${esc(b.category)}</strong><span>${money(used)} / ${money(b.limitAmount)}</span></div>
+        <div class="flex" style="justify-content:space-between"><strong>${esc(b.category)} <span class="badge">${yearly?"Yearly":"Monthly"}</span></strong><span>${money(used)} / ${money(b.limitAmount)}</span></div>
         <div style="background:var(--surface2);border-radius:999px;height:10px;margin-top:6px;overflow:hidden"><div style="width:${Math.min(pct,100)}%;background:${color};height:100%"></div></div>
         <div class="muted" style="font-size:12px;margin-top:4px">${pct.toFixed(0)}% used ${pct>=80?"- Alert":""}</div>
         <button class="btn ghost" data-del-budget="${b.id}" style="margin-top:4px">Delete</button>
@@ -625,9 +677,29 @@ async function renderBudgets(c){
     }));
   };
   renderList();
+  const tGrid=document.getElementById("targetGrid");
+  tGrid.innerHTML = ["Savings","Emergency fund","Investment"].map(k=>{
+    const t=targets[k]||{target:0,actual:0};
+    const pct=t.target>0?Math.min(100, t.actual/t.target*100):0;
+    return `<div class="card kpi">
+      <div class="label">${k} target</div>
+      <div class="value">${money(t.actual)} <span class="muted" style="font-size:13px">/ ${money(t.target)}</span></div>
+      <div style="background:var(--surface2);border-radius:999px;height:8px;overflow:hidden"><div style="width:${pct}%;background:var(--primary);height:100%"></div></div>
+      <div class="flex" style="margin-top:6px"><input class="input" type="number" step="0.01" data-target-input="${k}" value="${t.target||""}" placeholder="Monthly target (₹)" style="max-width:170px"><button class="btn" data-target-save="${k}">Save</button></div>
+    </div>`;
+  }).join("");
+  document.querySelectorAll("[data-target-save]").forEach(btn=>btn.addEventListener("click", async ()=>{
+    const kind=btn.dataset.targetSave;
+    const val=Number(document.querySelector(`[data-target-input="${kind}"]`).value||0);
+    try{ await api("/api/targets",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({kind,amount:val})}); toast("Target saved"); renderBudgets(c); }
+    catch(e){ toast(e.data?.error||"Failed"); }
+  }));
   document.getElementById("bAdd").addEventListener("click", async ()=>{
     try{
-      await api("/api/budgets",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({month,year,category:document.getElementById("bCat").value,limitAmount:Number(document.getElementById("bLimit").value)})});
+      const period=document.getElementById("bPeriod").value;
+      const cat=document.getElementById("bCat").value.trim();
+      if(!cat){ toast("Enter a category"); return; }
+      await api("/api/budgets",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({month: period==="yearly"?0:month, year, category:cat, limitAmount:Number(document.getElementById("bLimit").value)})});
       toast("Saved"); renderBudgets(c);
     }catch(e){ toast(e.data?.error||"Failed"); }
   });

@@ -9,6 +9,7 @@ import {
 import {
   seedCategories, accountBalance, allAccountBalances, transactionTotals, monthRange,
 } from "./finance";
+import { handleModules, getModuleSummaries, logAudit } from "./modules";
 
 const UPLOAD_ROOT = join(process.env.APEX_DATA_DIR || "./data", "uploads");
 
@@ -108,6 +109,10 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
   // All below require auth
   const userId = auth(req);
   if (!userId) return unauthorized();
+
+  // New modules: investments, MTF, day trading, smart import, targets, audit, analytics
+  const modRes = await handleModules(req, url, userId, method);
+  if (modRes) return modRes;
 
   // Accounts
   if (path === "/api/accounts" && method === "GET") {
@@ -258,7 +263,9 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
       b.notes ? String(b.notes).trim() : null,
       b.isDemo ? 1 : 0
     );
-    return json({ transaction: { id: Number(ins.lastInsertRowid) } });
+    const newId = Number(ins.lastInsertRowid);
+    logAudit(userId, "CREATE", "transaction", newId, `${type} ${amount} on ${date}`);
+    return json({ transaction: { id: newId } });
   }
 
   const txMatch = path.match(/^\/api\/transactions\/(\d+)$/);
@@ -294,10 +301,12 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
           b.description ? String(b.description).trim() : null,
           b.reference ? String(b.reference).trim() : null,
           b.notes ? String(b.notes).trim() : null, id, userId);
+      logAudit(userId, "UPDATE", "transaction", id, `${type} ${amount} on ${date}`);
       return json({ ok: true });
     }
     if (method === "DELETE") {
       db.query("DELETE FROM transactions WHERE id=? AND userId=?").run(id, userId);
+      logAudit(userId, "DELETE", "transaction", id, `${(row as any).type} ${(row as any).amount} on ${(row as any).date}`);
       return json({ ok: true });
     }
   }
@@ -392,7 +401,11 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
   }
   if (path === "/api/budgets" && method === "POST") {
     const b = await readJson(req);
-    if (!b?.category || !b?.limitAmount || !b?.month || !b?.year) return badRequest("Missing fields");
+    if (!b?.category || !b?.limitAmount || b?.month === undefined || b?.month === "" || !b?.year) return badRequest("Missing fields");
+    if (Number(b.month) === 0) {
+      const exists = db.query("SELECT id FROM budgets WHERE userId=? AND month=0 AND year=? AND category=?").get(userId, Number(b.year), String(b.category));
+      if (exists) return badRequest("Budget already exists for this category/year");
+    }
     try {
       const ins = db.query("INSERT INTO budgets (userId,month,year,category,limitAmount,isDemo) VALUES (?,?,?,?,?,?)").run(
         userId, Number(b.month), Number(b.year), String(b.category), Number(b.limitAmount), b.isDemo ? 1 : 0
@@ -520,9 +533,13 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
     const upiTx = db.query(`SELECT COALESCE(SUM(amount),0) as total FROM transactions WHERE userId=? AND paymentMethod IN ('UPI','Google Pay','PhonePe','Paytm')`).get(userId) as any;
     const ccOutstanding = accounts.filter((a: any) => a.type === "Credit card").reduce((s: number, a: any) => s + (a.balance < 0 ? -a.balance : 0), 0);
     const available = accounts.filter((a: any) => a.type !== "Credit card").reduce((s: number, a: any) => s + a.balance, 0);
+    const mods = getModuleSummaries(userId);
+    const totalAccounts = accounts.reduce((s: number, a: any) => s + Number(a.balance || 0), 0);
+    const netWorth = totalAccounts + mods.investments.value + mods.mtf.equity;
     return json({
       totals, monthTotals, accounts, recent, upcoming, series, categoryBreakdown: catRows,
       cash, savings, bank, upi, upiTransactionTotal: Number(upiTx.total || 0), ccOutstanding, available,
+      totalAccounts, netWorth, ...mods,
     });
   }
 
@@ -609,6 +626,12 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
       bills: db.query("SELECT id,title,category,merchant,billDate,amount,fileType,extractedText,transactionId,isDemo,createdAt FROM bills WHERE userId=?").all(userId),
       budgets: db.query("SELECT * FROM budgets WHERE userId=?").all(userId),
       reminders: db.query("SELECT * FROM reminders WHERE userId=?").all(userId),
+      investments: db.query("SELECT * FROM investments WHERE userId=?").all(userId),
+      investment_trades: db.query("SELECT * FROM investment_trades WHERE userId=?").all(userId),
+      mtf_positions: db.query("SELECT * FROM mtf_positions WHERE userId=?").all(userId),
+      mtf_repayments: db.query("SELECT * FROM mtf_repayments WHERE userId=?").all(userId),
+      day_trades: db.query("SELECT * FROM day_trades WHERE userId=?").all(userId),
+      targets: db.query("SELECT * FROM targets WHERE userId=?").all(userId),
     };
     return json(data);
   }
@@ -626,6 +649,12 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
     db.query("DELETE FROM transactions WHERE userId=?").run(userId);
     db.query("DELETE FROM accounts WHERE userId=?").run(userId);
     db.query("DELETE FROM categories WHERE userId=?").run(userId);
+    db.query("DELETE FROM investment_trades WHERE userId=?").run(userId);
+    db.query("DELETE FROM investments WHERE userId=?").run(userId);
+    db.query("DELETE FROM mtf_repayments WHERE userId=?").run(userId);
+    db.query("DELETE FROM mtf_positions WHERE userId=?").run(userId);
+    db.query("DELETE FROM day_trades WHERE userId=?").run(userId);
+    db.query("DELETE FROM targets WHERE userId=?").run(userId);
     // insert accounts mapping
     const accMap = new Map();
     for (const a of b.accounts || []) {
@@ -662,6 +691,37 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
         userId, bd.month, bd.year, bd.category, bd.limitAmount, bd.isDemo || 0,
         bd.createdAt || new Date().toISOString(), bd.updatedAt || new Date().toISOString()
       );
+    }
+    // investments and trades
+    const invMap = new Map();
+    for (const inv of b.investments || []) {
+      const ins = db.query("INSERT INTO investments (userId,assetType,symbol,name,quantity,avgPrice,currentPrice,notes,isDemo,createdAt,updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?)").run(
+        userId, inv.assetType || "Stock", inv.symbol, inv.name, inv.quantity || 0, inv.avgPrice || 0, inv.currentPrice || 0, inv.notes, inv.isDemo || 0,
+        inv.createdAt || new Date().toISOString(), inv.updatedAt || new Date().toISOString()
+      );
+      invMap.set(inv.id, Number(ins.lastInsertRowid));
+    }
+    for (const t of b.investment_trades || []) {
+      const newInv = invMap.get(t.investmentId);
+      if (!newInv) continue;
+      db.query("INSERT INTO investment_trades (userId,investmentId,date,txnType,quantity,price,amount,charges,ratio,realizedPl,notes,createdAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)").run(
+        userId, newInv, t.date, t.txnType, t.quantity || 0, t.price || 0, t.amount || 0, t.charges || 0, t.ratio ?? null, t.realizedPl || 0, t.notes, t.createdAt || new Date().toISOString()
+      );
+    }
+    for (const p of b.mtf_positions || []) {
+      db.query("INSERT INTO mtf_positions (userId,symbol,name,quantity,buyPrice,ownContribution,borrowedAmount,interestRate,openedDate,currentPrice,status,sellPrice,closedDate,notes,isDemo,createdAt,updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
+        userId, p.symbol, p.name, p.quantity || 0, p.buyPrice || 0, p.ownContribution || 0, p.borrowedAmount || 0, p.interestRate || 0, p.openedDate, p.currentPrice || 0,
+        p.status || "Open", p.sellPrice ?? null, p.closedDate ?? null, p.notes, p.isDemo || 0, p.createdAt || new Date().toISOString(), p.updatedAt || new Date().toISOString()
+      );
+    }
+    for (const t of b.day_trades || []) {
+      db.query("INSERT INTO day_trades (userId,symbol,side,quantity,entryPrice,exitPrice,entryDate,exitDate,brokerage,taxes,otherCharges,notes,isDemo,createdAt,updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
+        userId, t.symbol, t.side || "Long", t.quantity || 0, t.entryPrice || 0, t.exitPrice ?? null, t.entryDate, t.exitDate ?? null, t.brokerage || 0, t.taxes || 0, t.otherCharges || 0, t.notes, t.isDemo || 0,
+        t.createdAt || new Date().toISOString(), t.updatedAt || new Date().toISOString()
+      );
+    }
+    for (const tg of b.targets || []) {
+      db.query("INSERT INTO targets (userId,kind,amount) VALUES (?,?,?)").run(userId, tg.kind, tg.amount || 0);
     }
     // bills without files
     for (const bl of b.bills || []) {

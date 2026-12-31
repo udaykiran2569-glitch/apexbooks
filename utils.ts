@@ -43,17 +43,18 @@ export function getSessionUser(request: Request) {
 
 export function createSession(userId: number) {
   const id = randomBytes(32).toString("hex");
-  const expires = new Date(Date.now() + 1000 * 60 * 60 * 24 * 30).toISOString().replace("T", " ").slice(0, 19);
+  const expires = new Date(Date.now() + 1000 * 60 * 60 * 24 * 14).toISOString().replace("T", " ").slice(0, 19);
+  try { db.query("DELETE FROM sessions WHERE expiresAt <= datetime('now')").run(); } catch {}
   db.query("INSERT INTO sessions (id, userId, expiresAt) VALUES (?,?,?)").run(id, userId, expires);
   return id;
 }
 
-export function sessionCookie(id: string) {
-  return `session=${encodeURIComponent(id)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`;
+export function sessionCookie(id: string, secure = false) {
+  return `session=${encodeURIComponent(id)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=1209600${secure ? "; Secure" : ""}`;
 }
 
-export function clearSessionCookie() {
-  return "session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0";
+export function clearSessionCookie(secure = false) {
+  return `session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure ? "; Secure" : ""}`;
 }
 
 export function uid(request: Request) {

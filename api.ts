@@ -10,6 +10,10 @@ import {
   seedCategories, accountBalance, allAccountBalances, transactionTotals, monthRange,
 } from "./finance";
 import { handleModules, getModuleSummaries, logAudit } from "./modules";
+import {
+  clientIp, rateLimit, loginLockedMs, recordLoginFail, clearLoginFails,
+  safeExt, isSafeFilename, mimeForFile, isInlineSafe, originAllowed, emailValid, isHttps,
+} from "./security";
 
 const UPLOAD_ROOT = join(process.env.APEX_DATA_DIR || "./data", "uploads");
 
@@ -25,8 +29,15 @@ function auth(req: Request) {
   return id;
 }
 
+const MAX_JSON = 1024 * 1024;
 async function readJson(req: Request) {
-  try { return await req.json(); } catch { return null; }
+  const len = Number(req.headers.get("content-length") || 0);
+  if (len > MAX_JSON) return null;
+  try {
+    const text = await req.text();
+    if (text.length > MAX_JSON) return null;
+    return JSON.parse(text);
+  } catch { return null; }
 }
 
 function q(url: URL, key: string) {
@@ -38,46 +49,73 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
   if (!path.startsWith("/api/")) return null;
   const method = req.method.toUpperCase();
 
+  // Block cross-site state-changing requests (CSRF)
+  if (!originAllowed(req)) return json({ error: "Request blocked: bad origin" }, 403);
+
+  const ip = clientIp(req);
+  const secure = isHttps(req);
+
   // Auth routes
   if (path === "/api/auth/register" && method === "POST") {
+    if (!rateLimit(`register:${ip}`, 10, 60 * 60 * 1000)) return badRequest("Too many attempts. Try again later.", 429);
     const b = await readJson(req);
     if (!b?.email || !b?.password || !b?.name) return badRequest("Missing fields");
     const email = String(b.email).trim().toLowerCase();
     const password = String(b.password);
-    if (password.length < 6) return badRequest("Password must be at least 6 characters");
+    const name = String(b.name).trim().slice(0, 100);
+    if (!emailValid(email)) return badRequest("Enter a valid email address");
+    if (!name) return badRequest("Missing fields");
+    if (password.length < 8) return badRequest("Password must be at least 8 characters");
+    if (password.length > 200) return badRequest("Password is too long");
     const exists = db.query("SELECT id FROM users WHERE email=?").get(email);
     if (exists) return badRequest("Email already registered");
-    const hash = await Bun.password.hash(password);
-    const ansHash = b.securityAnswer ? await Bun.password.hash(String(b.securityAnswer)) : null;
+    const hash = await Bun.password.hash(password, { algorithm: "argon2id" });
+    const ansHash = b.securityAnswer ? await Bun.password.hash(String(b.securityAnswer).trim().toLowerCase(), { algorithm: "argon2id" }) : null;
     const ins = db.query("INSERT INTO users (email,passwordHash,name,securityQuestion,securityAnswerHash) VALUES (?,?,?,?,?)").run(
-      email, hash, String(b.name).trim(), b.securityQuestion ? String(b.securityQuestion) : null, ansHash
+      email, hash, name, b.securityQuestion ? String(b.securityQuestion).slice(0, 200) : null, ansHash
     );
     const userId = Number(ins.lastInsertRowid);
     seedCategories(userId);
     const sid = createSession(userId);
-    return json({ user: { id: userId, email, name: b.name } }, 200, { "Set-Cookie": sessionCookie(sid) });
+    logAudit(userId, "LOGIN", "user", userId, "Account created and logged in");
+    return json({ user: { id: userId, email, name } }, 200, { "Set-Cookie": sessionCookie(sid, secure) });
   }
 
   if (path === "/api/auth/login" && method === "POST") {
+    if (!rateLimit(`login:${ip}`, 20, 15 * 60 * 1000)) return badRequest("Too many attempts. Try again in 15 minutes.", 429);
     const b = await readJson(req);
     if (!b?.email || !b?.password) return badRequest("Missing fields");
     const email = String(b.email).trim().toLowerCase();
+    const locked = loginLockedMs(email);
+    if (locked > 0) return badRequest(`Too many failed logins. Try again in ${Math.ceil(locked / 60000)} minutes.`, 429);
     const row = db.query("SELECT id,email,name,passwordHash FROM users WHERE email=?").get(email) as any;
-    if (!row) return badRequest("Invalid credentials", 401);
+    if (!row) {
+      // hash anyway so timing does not show if the email exists
+      try { await Bun.password.verify(String(b.password), "$2b$10$abcdefghijklmnopqrstuu7Q0bQ4b6Qn9tJ0hV9h1Qm1eK2eH0e"); } catch {}
+      recordLoginFail(email);
+      return badRequest("Invalid email or password", 401);
+    }
     const ok = await Bun.password.verify(String(b.password), row.passwordHash);
-    if (!ok) return badRequest("Invalid credentials", 401);
+    if (!ok) {
+      recordLoginFail(email);
+      logAudit(row.id, "LOGIN_FAIL", "user", row.id, `Failed login from ${ip}`);
+      return badRequest("Invalid email or password", 401);
+    }
+    clearLoginFails(email);
     const sid = createSession(row.id);
-    return json({ user: { id: row.id, email: row.email, name: row.name } }, 200, { "Set-Cookie": sessionCookie(sid) });
+    logAudit(row.id, "LOGIN", "user", row.id, `Login from ${ip}`);
+    return json({ user: { id: row.id, email: row.email, name: row.name } }, 200, { "Set-Cookie": sessionCookie(sid, secure) });
   }
 
   if (path === "/api/auth/logout" && method === "POST") {
     const cookies = (await import("./utils")).parseCookies(req);
     const sid = cookies.session;
     if (sid) db.query("DELETE FROM sessions WHERE id=?").run(sid);
-    return json({ ok: true }, 200, { "Set-Cookie": clearSessionCookie() });
+    return json({ ok: true }, 200, { "Set-Cookie": clearSessionCookie(secure) });
   }
 
   if (path === "/api/auth/security-question" && method === "POST") {
+    if (!rateLimit(`sq:${ip}`, 20, 15 * 60 * 1000)) return badRequest("Too many attempts. Try again later.", 429);
     const b = await readJson(req);
     const email = String(b?.email || "").trim().toLowerCase();
     const row = db.query("SELECT securityQuestion FROM users WHERE email=?").get(email) as any;
@@ -86,17 +124,29 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
   }
 
   if (path === "/api/auth/reset" && method === "POST") {
+    if (!rateLimit(`reset:${ip}`, 10, 15 * 60 * 1000)) return badRequest("Too many attempts. Try again in 15 minutes.", 429);
     const b = await readJson(req);
     const email = String(b?.email || "").trim().toLowerCase();
+    const locked = loginLockedMs(email);
+    if (locked > 0) return badRequest(`Too many failed attempts. Try again in ${Math.ceil(locked / 60000)} minutes.`, 429);
     const row = db.query("SELECT id, securityAnswerHash FROM users WHERE email=?").get(email) as any;
     if (!row) return badRequest("User not found", 404);
     if (!row.securityAnswerHash) return badRequest("No security answer set");
-    const ok = await Bun.password.verify(String(b?.answer || ""), row.securityAnswerHash);
-    if (!ok) return badRequest("Incorrect answer", 401);
-    if (String(b?.newPassword || "").length < 6) return badRequest("Password too short");
-    const hash = await Bun.password.hash(String(b.newPassword));
+    const rawAnswer = String(b?.answer || "");
+    let ok = await Bun.password.verify(rawAnswer.trim().toLowerCase(), row.securityAnswerHash);
+    if (!ok) ok = await Bun.password.verify(rawAnswer, row.securityAnswerHash).catch(() => false);
+    if (!ok) {
+      recordLoginFail(email);
+      return badRequest("Incorrect answer", 401);
+    }
+    clearLoginFails(email);
+    const newPassword = String(b?.newPassword || "");
+    if (newPassword.length < 8) return badRequest("Password must be at least 8 characters");
+    if (newPassword.length > 200) return badRequest("Password is too long");
+    const hash = await Bun.password.hash(newPassword, { algorithm: "argon2id" });
     db.query("UPDATE users SET passwordHash=? WHERE id=?").run(hash, row.id);
     db.query("DELETE FROM sessions WHERE userId=?").run(row.id);
+    logAudit(row.id, "PASSWORD_RESET", "user", row.id, "Password reset and all sessions ended");
     return json({ ok: true });
   }
 
@@ -333,7 +383,10 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
     const form = await req.formData();
     const file = form.get("file") as File | null;
     if (!file) return badRequest("File required");
-    const title = String(form.get("title") || file.name);
+    if (file.size > 15 * 1024 * 1024) return badRequest("File is larger than 15 MB");
+    const ext = safeExt(file.name || "", "", "doc");
+    if (!ext) return badRequest("File type is not allowed. Use image, PDF, CSV, TXT or Excel.");
+    const title = String(form.get("title") || file.name).slice(0, 200);
     const category = form.get("category") ? String(form.get("category")) : null;
     const merchant = form.get("merchant") ? String(form.get("merchant")) : null;
     const billDate = form.get("billDate") ? toIsoDate(String(form.get("billDate"))) : null;
@@ -341,7 +394,6 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
     const transactionId = form.get("transactionId") ? Number(form.get("transactionId")) : null;
     const extractedText = form.get("extractedText") ? String(form.get("extractedText")) : null;
     const isDemo = form.get("isDemo") === "true" ? 1 : 0;
-    const ext = file.name.includes(".") ? file.name.split(".").pop() : "bin";
     const filename = `${Date.now()}-${randomBytes(6).toString("hex")}.${ext}`;
     const dir = userDir(userId);
     const fullPath = join(dir, filename);
@@ -349,7 +401,7 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
     writeFileSync(fullPath, buf);
     const ins = db.query(`INSERT INTO bills (userId,title,category,merchant,billDate,amount,filePath,fileType,extractedText,transactionId,isDemo)
       VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(
-      userId, title, category, merchant, billDate, amount, join(UPLOAD_ROOT, String(userId), filename), file.type || "application/octet-stream", extractedText, transactionId, isDemo
+      userId, title, category, merchant, billDate, amount, join(UPLOAD_ROOT, String(userId), filename), mimeForFile(filename), extractedText, transactionId, isDemo
     );
     return json({ bill: { id: Number(ins.lastInsertRowid) } });
   }
@@ -383,9 +435,17 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
     const id = Number(billFileMatch[1]);
     const row = db.query("SELECT * FROM bills WHERE id=? AND userId=?").get(id, userId) as any;
     if (!row) return notFound();
-    const file = Bun.file(row.filePath);
+    const full = join(userDir(userId), row.filePath.split(/[\\/]/).pop() || "");
+    const file = Bun.file(full);
     if (!(await file.exists())) return notFound();
-    return new Response(file, { headers: { "Content-Type": row.fileType || "application/octet-stream" } });
+    const name = full.split(/[\\/]/).pop() || "file";
+    return new Response(file, {
+      headers: {
+        "Content-Type": mimeForFile(name),
+        "Content-Disposition": `${isInlineSafe(name) ? "inline" : "attachment"}; filename="${name}"`,
+        "Cache-Control": "private, no-store",
+      },
+    });
   }
 
   // Budgets
@@ -739,7 +799,7 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
     const bills = db.query("SELECT filePath FROM bills WHERE userId=?").all(userId) as any[];
     for (const b of bills) try { if (existsSync(b.filePath)) unlinkSync(b.filePath); } catch {}
     db.query("DELETE FROM users WHERE id=?").run(userId);
-    return json({ ok: true }, 200, { "Set-Cookie": clearSessionCookie() });
+    return json({ ok: true }, 200, { "Set-Cookie": clearSessionCookie(secure) });
   }
 
   // AI assistant query (server-side data aggregation)

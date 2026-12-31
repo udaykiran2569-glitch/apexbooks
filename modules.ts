@@ -3,6 +3,7 @@ import { json, badRequest, notFound, toIsoDate } from "./utils";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync, existsSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+import { safeExt, isSafeFilename, mimeForFile } from "./security";
 
 const UPLOAD_ROOT = join(process.env.APEX_DATA_DIR || "./data", "uploads");
 
@@ -11,8 +12,14 @@ function userDir(userId: number) {
   mkdirSync(dir, { recursive: true });
   return dir;
 }
+const MAX_JSON = 1024 * 1024;
 async function readJson(req: Request) {
-  try { return await req.json(); } catch { return null; }
+  if (Number(req.headers.get("content-length") || 0) > MAX_JSON) return null;
+  try {
+    const text = await req.text();
+    if (text.length > MAX_JSON) return null;
+    return JSON.parse(text);
+  } catch { return null; }
 }
 function q(url: URL, key: string) { return url.searchParams.get(key); }
 
@@ -656,6 +663,7 @@ export async function handleModules(req: Request, url: URL, userId: number, meth
     const side = b.side === "Short" ? "Short" : "Long";
     const brokerage = Number(b.brokerage || 0), taxes = Number(b.taxes || 0), otherCharges = Number(b.otherCharges || 0);
     if (brokerage < 0 || taxes < 0 || otherCharges < 0) return badRequest("Charges must be positive");
+    if (b.screenshot && !isSafeFilename(String(b.screenshot))) return badRequest("Invalid screenshot name");
     const dup = db.query(
       "SELECT id FROM day_trades WHERE userId=? AND lower(symbol)=lower(?) AND side=? AND entryDate=? AND quantity=? AND entryPrice=? AND COALESCE(exitPrice,-1)=COALESCE(?, -1) LIMIT 1"
     ).get(userId, String(b.symbol).trim(), side, entryDate, qty, entry, exitPrice) as any;
@@ -673,10 +681,11 @@ export async function handleModules(req: Request, url: URL, userId: number, meth
     const file = form.get("file") as File | null;
     if (!file) return badRequest("File required");
     if (file.size > 10 * 1024 * 1024) return badRequest("File is larger than 10 MB");
-    const ext = file.name.includes(".") ? file.name.split(".").pop() : "png";
+    const ext = safeExt(file.name || "", "png", "image");
+    if (!ext) return badRequest("Only PNG, JPG, WEBP or GIF images are allowed");
     const filename = `${Date.now()}-${randomBytes(6).toString("hex")}.${ext}`;
     writeFileSync(join(userDir(userId), filename), Buffer.from(await file.arrayBuffer()));
-    return json({ screenshot: filename, screenshotType: file.type || "application/octet-stream" });
+    return json({ screenshot: filename, screenshotType: mimeForFile(filename) });
   }
   const dtMatch = path.match(/^\/api\/daytrades\/(\d+)$/);
   if (dtMatch) {
@@ -690,6 +699,7 @@ export async function handleModules(req: Request, url: URL, userId: number, meth
       const exitDate = exitPrice != null ? (b.exitDate ? toIsoDate(String(b.exitDate)) || row.exitDate : (row.exitDate || row.entryDate)) : null;
       const oldShot = row.screenshot;
       const newShot = b.screenshot !== undefined ? (b.screenshot ? String(b.screenshot) : null) : row.screenshot;
+      if (newShot && !isSafeFilename(newShot)) return badRequest("Invalid screenshot name");
       db.query(
         `UPDATE day_trades SET symbol=?, side=?, quantity=?, entryPrice=?, exitPrice=?, entryDate=?, exitDate=?,
          brokerage=?, taxes=?, otherCharges=?, notes=?, screenshot=?, screenshotType=?, updatedAt=datetime('now') WHERE id=? AND userId=?`
@@ -726,10 +736,10 @@ export async function handleModules(req: Request, url: URL, userId: number, meth
   if (dtShotMatch && method === "GET") {
     const id = Number(dtShotMatch[1]);
     const row = db.query("SELECT screenshot, screenshotType FROM day_trades WHERE id=? AND userId=?").get(id, userId) as any;
-    if (!row || !row.screenshot) return notFound();
+    if (!row || !row.screenshot || !isSafeFilename(row.screenshot)) return notFound();
     const file = Bun.file(join(userDir(userId), row.screenshot));
     if (!(await file.exists())) return notFound();
-    return new Response(file, { headers: { "Content-Type": row.screenshotType || "application/octet-stream" } });
+    return new Response(file, { headers: { "Content-Type": mimeForFile(row.screenshot), "Cache-Control": "private, no-store" } });
   }
 
   // ===== Targets =====
@@ -765,19 +775,20 @@ export async function handleModules(req: Request, url: URL, userId: number, meth
     let content = text;
     let filename = "statement";
     if (file) {
-      filename = file.name || "statement";
-      const ext = filename.includes(".") ? filename.split(".").pop()!.toLowerCase() : "bin";
+      filename = (file.name || "statement").slice(0, 200);
+      if (file.size > 15 * 1024 * 1024) return badRequest("File is larger than 15 MB");
+      const ext = safeExt(filename, "", "doc");
+      if (!ext) return badRequest("File type is not allowed. Use image, PDF, CSV, TXT or Excel.");
       if (!content && ["csv", "txt"].includes(ext)) {
         content = await file.text();
       }
-      if (file.size > 15 * 1024 * 1024) return badRequest("File is larger than 15 MB");
       // store original proof
       const stored = `${Date.now()}-${randomBytes(6).toString("hex")}.${ext}`;
       writeFileSync(join(userDir(userId), stored), Buffer.from(await file.arrayBuffer()));
       const billIns = db.query(
         `INSERT INTO bills (userId,title,category,merchant,billDate,amount,filePath,fileType,extractedText) VALUES (?,?,?,?,?,?,?,?,?)`
-      ).run(userId, `Statement: ${filename}`, "Statement upload", null, new Date().toISOString().slice(0, 10), null,
-        join(UPLOAD_ROOT, String(userId), stored), file.type || "application/octet-stream", content.slice(0, 200000));
+      ).run(userId, `Statement: ${filename}`.slice(0, 200), "Statement upload", null, new Date().toISOString().slice(0, 10), null,
+        join(UPLOAD_ROOT, String(userId), stored), mimeForFile(stored), content.slice(0, 200000));
       const uploadId = Number(billIns.lastInsertRowid);
       const parsed = parseStatementText(content);
       // duplicate check against existing transactions

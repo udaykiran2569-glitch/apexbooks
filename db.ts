@@ -1,10 +1,12 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 
-mkdirSync("./data", { recursive: true });
-mkdirSync("./uploads", { recursive: true });
+export const DATA_DIR = process.env.APEX_DATA_DIR || "./data";
+mkdirSync(DATA_DIR, { recursive: true });
+mkdirSync(join(DATA_DIR, "uploads"), { recursive: true });
 
-export const db = new Database("./data/apexbooks.db", { create: true });
+export const db = new Database(join(DATA_DIR, "apexbooks.db"), { create: true });
 db.exec("PRAGMA journal_mode = WAL;");
 db.exec("PRAGMA foreign_keys = ON;");
 

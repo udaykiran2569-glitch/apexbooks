@@ -10,7 +10,7 @@ import {
   seedCategories, accountBalance, allAccountBalances, transactionTotals, monthRange,
 } from "./finance";
 
-const UPLOAD_ROOT = "./uploads";
+const UPLOAD_ROOT = join(process.env.APEX_DATA_DIR || "./data", "uploads");
 
 function userDir(userId: number) {
   const dir = join(UPLOAD_ROOT, String(userId));
@@ -340,7 +340,7 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
     writeFileSync(fullPath, buf);
     const ins = db.query(`INSERT INTO bills (userId,title,category,merchant,billDate,amount,filePath,fileType,extractedText,transactionId,isDemo)
       VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(
-      userId, title, category, merchant, billDate, amount, `uploads/${userId}/${filename}`, file.type || "application/octet-stream", extractedText, transactionId, isDemo
+      userId, title, category, merchant, billDate, amount, join(UPLOAD_ROOT, String(userId), filename), file.type || "application/octet-stream", extractedText, transactionId, isDemo
     );
     return json({ bill: { id: Number(ins.lastInsertRowid) } });
   }

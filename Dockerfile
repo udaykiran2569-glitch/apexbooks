@@ -6,8 +6,10 @@ COPY package.json ./
 COPY *.ts ./
 COPY public ./public
 
-# Bun has no npm dependencies; ensure data/uploads exist at runtime (app also creates them)
-RUN mkdir -p /app/data /app/uploads
+# Persistent volume mounts at /app/data; the app creates data and uploads subfolders
+RUN mkdir -p /app/data
+
+ENV APEX_DATA_DIR=/app/data
 
 ENV APEX_PORT=3000
 EXPOSE 3000

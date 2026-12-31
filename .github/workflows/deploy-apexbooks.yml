@@ -1,0 +1,65 @@
+# leafcloud-workflow: 3
+name: Deploy
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+permissions: {}
+concurrency: { group: leafcloud-deploy-apexbooks, cancel-in-progress: false }
+jobs:
+  start:
+    runs-on: ubuntu-latest
+    permissions: { id-token: write }
+    steps:
+      - name: Install leaf (checked installer)
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL -o leaf-install.sh https://leafcloud.in/install-v1.sh
+          echo '3dd535041d7d5cd8cc6ad70d303d34173609ac7a2574e8fa55a317f3788e9650  leaf-install.sh' | sha256sum -c -
+          sh leaf-install.sh
+      - name: Start deploy
+        run: leaf ci start --app apexbooks --out leafcloud
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: leafcloud-run
+          path: leafcloud/
+          retention-days: 1
+          if-no-files-found: error
+  build:
+    needs: start
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: leafcloud-run
+          path: leafcloud/
+      - uses: leafcloud-in/deploy-action@v1
+        with:
+          app: apexbooks
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions: { id-token: write }
+    steps:
+      - name: Install leaf (checked installer)
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL -o leaf-install.sh https://leafcloud.in/install-v1.sh
+          echo '3dd535041d7d5cd8cc6ad70d303d34173609ac7a2574e8fa55a317f3788e9650  leaf-install.sh' | sha256sum -c -
+          sh leaf-install.sh
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: leafcloud-run
+          path: leafcloud/
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: leafcloud-image
+          path: leafcloud/
+      - name: Deploy
+        run: leaf ci deploy --app apexbooks --archive leafcloud/image.oci --in leafcloud

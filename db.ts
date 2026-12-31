@@ -3,26 +3,8 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 export const DATA_DIR = process.env.APEX_DATA_DIR || "./data";
-const uid = typeof process.getuid === "function" ? process.getuid() : -1;
-const gid = typeof process.getgid === "function" ? process.getgid() : -1;
-console.log(`[apex] uid=${uid} gid=${gid} dataDir=${DATA_DIR} cwd=${process.cwd()}`);
-try {
-  const { readFileSync } = require("node:fs");
-  console.log(`[apex] uid_map=${readFileSync("/proc/self/uid_map", "utf8").trim().replace(/\s+/g, " ")}`);
-  console.log(`[apex] gid_map=${readFileSync("/proc/self/gid_map", "utf8").trim().replace(/\s+/g, " ")}`);
-} catch (e: any) { console.log(`[apex] map read failed: ${e?.code}`); }
-try {
-  mkdirSync(DATA_DIR, { recursive: true });
-  mkdirSync(join(DATA_DIR, "uploads"), { recursive: true });
-} catch (e: any) {
-  console.error(`[apex] mkdir failed: code=${e?.code} path=${e?.path} uid=${uid} gid=${gid}`);
-  try {
-    const { statSync } = require("node:fs");
-    const st = statSync(DATA_DIR);
-    console.error(`[apex] dataDir mode=${(st.mode & 0o777).toString(8)} uid=${st.uid} gid=${st.gid}`);
-  } catch (e2: any) { console.error(`[apex] stat failed: ${e2?.code}`); }
-  throw e;
-}
+mkdirSync(DATA_DIR, { recursive: true });
+mkdirSync(join(DATA_DIR, "uploads"), { recursive: true });
 
 export const db = new Database(join(DATA_DIR, "apexbooks.db"), { create: true });
 db.exec("PRAGMA journal_mode = WAL;");

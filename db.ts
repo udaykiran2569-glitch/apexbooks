@@ -7,6 +7,11 @@ const uid = typeof process.getuid === "function" ? process.getuid() : -1;
 const gid = typeof process.getgid === "function" ? process.getgid() : -1;
 console.log(`[apex] uid=${uid} gid=${gid} dataDir=${DATA_DIR} cwd=${process.cwd()}`);
 try {
+  const { readFileSync } = require("node:fs");
+  console.log(`[apex] uid_map=${readFileSync("/proc/self/uid_map", "utf8").trim().replace(/\s+/g, " ")}`);
+  console.log(`[apex] gid_map=${readFileSync("/proc/self/gid_map", "utf8").trim().replace(/\s+/g, " ")}`);
+} catch (e: any) { console.log(`[apex] map read failed: ${e?.code}`); }
+try {
   mkdirSync(DATA_DIR, { recursive: true });
   mkdirSync(join(DATA_DIR, "uploads"), { recursive: true });
 } catch (e: any) {

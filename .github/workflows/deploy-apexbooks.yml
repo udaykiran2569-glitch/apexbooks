@@ -19,11 +19,11 @@ jobs:
           echo '3dd535041d7d5cd8cc6ad70d303d34173609ac7a2574e8fa55a317f3788e9650  leaf-install.sh' | sha256sum -c -
           sh leaf-install.sh
       - name: Start deploy
-        run: leaf ci start --app apexbooks --out leafcloud
+        run: leaf ci start --app apexbooks --out "$RUNNER_TEMP/leafcloud"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: leafcloud-run
-          path: leafcloud/
+          name: leafcloud-run-apexbooks
+          path: ${{ runner.temp }}/leafcloud
           retention-days: 1
           if-no-files-found: error
   build:
@@ -36,11 +36,14 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: leafcloud-run
-          path: leafcloud/
+          name: leafcloud-run-apexbooks
+          path: ${{ runner.temp }}/leafcloud
       - uses: leafcloud-in/deploy-action@v1
         with:
           app: apexbooks
+          in: ${{ runner.temp }}/leafcloud
+          archive: ${{ runner.temp }}/leafcloud/image.oci
+          artifact: leafcloud-image-apexbooks
   deploy:
     needs: build
     runs-on: ubuntu-latest
@@ -55,11 +58,11 @@ jobs:
           sh leaf-install.sh
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: leafcloud-run
-          path: leafcloud/
+          name: leafcloud-run-apexbooks
+          path: ${{ runner.temp }}/leafcloud
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: leafcloud-image
-          path: leafcloud/
+          name: leafcloud-image-apexbooks
+          path: ${{ runner.temp }}/leafcloud
       - name: Deploy
-        run: leaf ci deploy --app apexbooks --archive leafcloud/image.oci --in leafcloud
+        run: leaf ci deploy --app apexbooks --archive "$RUNNER_TEMP/leafcloud/image.oci" --in "$RUNNER_TEMP/leafcloud"

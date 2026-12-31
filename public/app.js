@@ -131,6 +131,7 @@ function navigate(view){
   document.querySelectorAll(".nav-item").forEach(n=>n.classList.toggle("active", n.dataset.view===view));
   const title = NAV.find(x=>x[0]===view)?.[1]||view;
   document.getElementById("viewTitle").textContent=title;
+  const qa=document.getElementById("quickAdd"); if(qa) qa.style.display = view==="add" ? "" : "none";
   document.getElementById("sidebar").classList.remove("open");
   renderView(view);
 }

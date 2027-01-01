@@ -24,17 +24,20 @@ function saveModules(){
   try{ localStorage.setItem(moduleStoreKey(state.user), JSON.stringify(state.modules)); }catch{}
   if(state.user){ try{ api("/api/prefs",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({modules:state.modules})}).catch(()=>{}); }catch{} }
 }
-// Load module switches saved on the server so the same login shows the same setup on every device
-async function syncModulesOnBoot(){
+// Load module switches and theme saved on the server so the same login looks the same on every device
+async function syncPrefsOnBoot(){
   try{
     const d = await api("/api/prefs");
-    const m = d?.prefs?.modules;
+    const p = d?.prefs || {};
+    const push = {};
+    const m = p.modules;
     if(m && typeof m === "object"){
       for(const def of MODULE_DEFS) state.modules[def.key] = m[def.key] !== false;
       try{ localStorage.setItem(moduleStoreKey(state.user), JSON.stringify(state.modules)); }catch{}
-    } else {
-      api("/api/prefs",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({modules:state.modules})}).catch(()=>{});
-    }
+    } else push.modules = state.modules;
+    if(p.theme === "light" || p.theme === "dark") setTheme(p.theme);
+    else push.theme = state.theme;
+    if(Object.keys(push).length) api("/api/prefs",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(push)}).catch(()=>{});
   }catch{}
 }
 function moduleOn(key){ return state.modules[key] !== false; }
@@ -74,7 +77,12 @@ async function api(path, opts={}){
   return data;
 }
 
-function setTheme(t){ state.theme=t; localStorage.setItem("theme",t); document.documentElement.setAttribute("data-theme",t); }
+function setTheme(t, sync){
+  t = t==="dark" ? "dark" : "light";
+  state.theme=t; try{ localStorage.setItem("theme",t); }catch{}
+  document.documentElement.setAttribute("data-theme",t);
+  if(sync && state.user){ try{ api("/api/prefs",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({theme:t})}).catch(()=>{}); }catch{} }
+}
 
 // ---------- Auth ----------
 function renderAuth(mode="login"){
@@ -334,7 +342,7 @@ function renderShell(){
   const sbBd=document.getElementById("sidebarBackdrop");
   if(sbBd) sbBd.addEventListener("click",()=>setSidebar(false));
   document.getElementById("themeToggle").addEventListener("click",()=>{
-    setTheme(state.theme==="light"?"dark":"light");
+    setTheme(state.theme==="light"?"dark":"light", true);
     const t=document.getElementById("themeToggle");
     if(t){ const isLight=state.theme==="light"; t.innerHTML=`<span class="nav-ico">${ico(isLight?"moon":"sun")}</span><span class="nav-label">${isLight?"Dark mode":"Light mode"}</span>`; }
     renderView(state.view);
@@ -1170,7 +1178,7 @@ async function bootApp(){
   try { const d=await api("/api/me"); state.user=d.user; } catch { state.user=null; }
   if(!state.user){ renderAuth("login"); return; }
   state.modules = loadModules(state.user);
-  await syncModulesOnBoot();
+  await syncPrefsOnBoot();
   state.accounts = await api("/api/accounts").then(d=>d.accounts).catch(()=>[]);
   state.categories = await api("/api/categories").then(d=>d.categories).catch(()=>[]);
   renderShell();

@@ -221,6 +221,7 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
       for (const [k, v] of Object.entries(b.modules)) if (/^[a-z]{1,30}$/.test(k)) mods[k] = v !== false;
       next.modules = mods;
     }
+    if (b.theme === "light" || b.theme === "dark") next.theme = b.theme;
     db.query("INSERT INTO user_prefs (userId,data,updatedAt) VALUES (?,?,datetime('now')) ON CONFLICT(userId) DO UPDATE SET data=excluded.data, updatedAt=datetime('now')").run(userId, JSON.stringify(next));
     return json({ ok: true, prefs: next });
   }

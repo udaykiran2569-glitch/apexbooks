@@ -295,6 +295,7 @@ function renderShell(){
           <div><h1 id="viewTitle">Dashboard</h1><div class="topbar-sub" id="viewSub"></div></div>
         </div>
         <div class="topbar-actions">
+          <button class="icon-btn mobile-search-btn" id="mobileSearchBtn" title="Search transactions" aria-label="Search transactions">${ico("search")}</button>
           <div class="search-box">${ico("search")}<input id="globalSearch" placeholder="Search transactions..."></div>
           <button class="btn primary" id="quickAdd" style="display:none">+ Add transaction</button>
         </div>
@@ -329,12 +330,20 @@ function renderShell(){
   });
   document.getElementById("quickAdd").addEventListener("click",()=>navigate("add"));
   const gs=document.getElementById("globalSearch");
+  const closeSearch=()=>{ const tb=document.querySelector(".topbar"); if(tb) tb.classList.remove("search-open"); };
   if(gs) gs.addEventListener("keydown",e=>{
     if(e.key==="Enter"){
       state.pendingSearch=gs.value.trim();
+      closeSearch();
       navigate("transactions");
       setSidebar(false);
-    }
+    } else if(e.key==="Escape"){ closeSearch(); gs.blur(); }
+  });
+  const msb=document.getElementById("mobileSearchBtn");
+  if(msb) msb.addEventListener("click",()=>{
+    const tb=msb.closest(".topbar");
+    if(tb) tb.classList.add("search-open");
+    if(gs) setTimeout(()=>gs.focus(),30);
   });
   document.getElementById("logoutBtn").addEventListener("click", async ()=>{
     try{ await api("/api/auth/logout",{method:"POST"}); }catch{}
@@ -354,6 +363,7 @@ function navigate(view){
   const sub=document.getElementById("viewSub");
   if(sub) sub.textContent = view==="dashboard" ? `Welcome back, ${String(state.user?.name||"").split(/\s+/)[0]||"there"}. ${VIEW_SUBS[view]}.` : (VIEW_SUBS[view]||"");
   const qa=document.getElementById("quickAdd"); if(qa) qa.style.display = view==="add" ? "" : "none";
+  const tb=document.querySelector(".topbar"); if(tb) tb.classList.remove("search-open");
   setSidebar(false);
   renderView(view);
 }

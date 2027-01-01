@@ -72,6 +72,7 @@ body.nav-collapsed .main{margin-left:68px}
 .icon-btn:hover{background:var(--surface2)}
 .icon-btn svg{width:17px;height:17px}
 .menu-toggle{display:none}
+.mobile-search-btn{display:none}
 
 /* ---------- Buttons & inputs ---------- */
 .btn{border:1px solid var(--border);background:var(--surface);color:var(--text);padding:8px 13px;border-radius:10px;font-size:13px;font-weight:500;white-space:nowrap;display:inline-flex;align-items:center;gap:6px}
@@ -295,8 +296,14 @@ tbody tr:last-child td{border-bottom:none}
   .topbar{gap:8px;margin-bottom:12px}
   .topbar h1{font-size:17px}
   .topbar-sub{font-size:11.5px;line-height:1.35}
-  .topbar-actions{width:100%}
-  .topbar-actions .btn{width:100%;justify-content:center}
+  .topbar-actions{width:auto;margin-left:auto}
+  .topbar-actions .btn{justify-content:center}
+  .mobile-search-btn{display:inline-flex}
+  .topbar.search-open .mobile-search-btn{display:none}
+  .topbar.search-open .topbar-actions{width:100%;margin-left:0}
+  .topbar.search-open .search-box{display:flex;width:100%}
+  .topbar.search-open .search-box svg{left:14px;width:17px;height:17px}
+  .topbar.search-open .search-box input{width:100%;height:42px;font-size:16px;padding:0 12px 0 40px}
   .sidebar{width:min(84vw,290px);left:calc(-1 * min(84vw,290px))}
   .sidebar.open{left:0}
   .card{padding:13px;border-radius:14px}

@@ -90,6 +90,7 @@ function renderAuth(mode="login"){
   app.innerHTML = `
   <div class="auth-wrap">
     <div class="card auth-card">
+      <div style="display:flex;justify-content:flex-end;margin-bottom:8px"><button class="icon-btn" id="authThemeBtn" title="Toggle theme" aria-label="Toggle theme">${ico(state.theme==="light"?"moon":"sun")}</button></div>
       <div class="auth-brand"><div class="brand-mark">A</div><div><div class="brand-name">Apex<span>Books</span></div><div class="brand-sub">Personal Finance &amp; Wealth</div></div></div>
       <h2 style="margin:0 0 4px">Welcome</h2>
       <p class="muted" style="margin:0 0 14px">Your money, investments and trading in one place.</p>
@@ -102,6 +103,8 @@ function renderAuth(mode="login"){
     </div>
   </div>`;
   document.querySelectorAll(".tab").forEach(t=>t.addEventListener("click",()=>renderAuth(t.dataset.mode)));
+  const authTheme=document.getElementById("authThemeBtn");
+  if(authTheme) authTheme.addEventListener("click",()=>{ setTheme(state.theme==="light"?"dark":"light"); renderAuth(mode); });
   const body=document.getElementById("authBody");
   if(mode==="login"){
     body.innerHTML = `
@@ -319,6 +322,7 @@ function renderShell(){
           <div><h1 id="viewTitle">Dashboard</h1><div class="topbar-sub" id="viewSub"></div></div>
         </div>
         <div class="topbar-actions">
+          <button class="icon-btn" id="themeTopBtn" title="Toggle theme" aria-label="Toggle theme">${ico(state.theme==="light"?"moon":"sun")}</button>
           <button class="icon-btn mobile-search-btn" id="mobileSearchBtn" title="Search transactions" aria-label="Search transactions">${ico("search")}</button>
           <div class="search-box">${ico("search")}<input id="globalSearch" placeholder="Search transactions..."></div>
           <button class="btn primary" id="quickAdd" style="display:none">+ Add transaction</button>
@@ -345,6 +349,15 @@ function renderShell(){
     setTheme(state.theme==="light"?"dark":"light", true);
     const t=document.getElementById("themeToggle");
     if(t){ const isLight=state.theme==="light"; t.innerHTML=`<span class="nav-ico">${ico(isLight?"moon":"sun")}</span><span class="nav-label">${isLight?"Dark mode":"Light mode"}</span>`; }
+    const top=document.getElementById("themeTopBtn"); if(top) top.innerHTML=ico(state.theme==="light"?"moon":"sun");
+    renderView(state.view);
+  });
+  const themeTop=document.getElementById("themeTopBtn");
+  if(themeTop) themeTop.addEventListener("click",()=>{
+    setTheme(state.theme==="light"?"dark":"light", true);
+    const t=document.getElementById("themeToggle");
+    if(t){ const isLight=state.theme==="light"; t.innerHTML=`<span class="nav-ico">${ico(isLight?"moon":"sun")}</span><span class="nav-label">${isLight?"Dark mode":"Light mode"}</span>`; }
+    themeTop.innerHTML=ico(state.theme==="light"?"moon":"sun");
     renderView(state.view);
   });
   document.getElementById("menuToggle").addEventListener("click",()=>setSidebar(!document.getElementById("sidebar").classList.contains("open")));
@@ -1108,6 +1121,16 @@ async function renderAI(c){
   document.getElementById("aiQ").addEventListener("keydown", e=>{ if(e.key==="Enter") ask(); });
 }
 
+async function ensureXLSX(){
+  if(window.XLSX) return;
+  await new Promise((res,rej)=>{
+    const s=document.createElement("script");
+    s.src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js";
+    s.onload=res; s.onerror=rej;
+    document.head.appendChild(s);
+  });
+}
+
 // ---------- Settings ----------
 async function renderSettings(c){
   c.innerHTML = `<div class="card"><h3 class="section-title">User details</h3><div class="muted">Loading...</div></div>`;
@@ -1144,6 +1167,30 @@ async function renderSettings(c){
     </div>
     <div class="muted" style="margin-top:8px;font-size:12px">Use at least 8 characters. Other devices are logged out after the change.</div>
     <div style="margin-top:12px"><button class="btn primary" id="pwSave">Change password</button></div>
+  </div>
+  <div class="card" style="margin-top:16px">
+    <h3 class="section-title">Backup and restore</h3>
+    <p class="muted" style="margin:0 0 12px;font-size:13px">Download all your data. You can also upload a backup file to restore it.</p>
+    <div class="backup-actions">
+      <button class="btn" id="bkJson">Download backup (JSON)</button>
+      <button class="btn" id="bkExcel">Download Excel</button>
+      <button class="btn" id="bkPdf">Download PDF</button>
+      <label class="btn primary" style="cursor:pointer">Upload / restore backup<input type="file" id="bkRestore" accept="application/json,.json" style="display:none"></label>
+    </div>
+    <div id="bkStatus" class="muted" style="margin-top:10px;font-size:12px"></div>
+  </div>
+  <div class="card" style="margin-top:16px">
+    <h3 class="section-title">Demo data</h3>
+    <p class="muted" style="margin:0 0 12px;font-size:13px">Load sample records for testing, or remove them.</p>
+    <div class="backup-actions">
+      <button class="btn" id="demoLoad">Load demo data</button>
+      <button class="btn ghost" id="demoClear">Clear demo data</button>
+    </div>
+  </div>
+  <div class="card" style="margin-top:16px">
+    <h3 class="section-title">Account</h3>
+    <p class="muted" style="margin:0 0 12px;font-size:13px">Log out from this device.</p>
+    <button class="btn danger" id="settingsLogout">Logout</button>
   </div>`;
   document.getElementById("udNameSave").addEventListener("click", async ()=>{
     const name=document.getElementById("udNameInput").value.trim();
@@ -1167,6 +1214,90 @@ async function renderSettings(c){
       document.getElementById("pwCur").value=""; document.getElementById("pwNew").value=""; document.getElementById("pwNew2").value="";
       toast("Password changed");
     }catch(e){ toast(e.data?.error||"Failed"); }
+  });
+
+  const bkStatus = (msg, bad)=>{ const el=document.getElementById("bkStatus"); if(el){ el.textContent=msg; el.style.color=bad?"var(--danger)":"var(--muted)"; } };
+  const downloadBlob=(blob,name)=>{ const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download=name; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1500); };
+  document.getElementById("bkJson").addEventListener("click", async ()=>{
+    try{
+      bkStatus("Preparing backup...");
+      const data = await api("/api/export");
+      downloadBlob(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}), `apexbooks-backup-${new Date().toISOString().slice(0,10)}.json`);
+      bkStatus("Backup downloaded.");
+    }catch(e){ bkStatus("Backup download failed.", true); toast("Export failed"); }
+  });
+  document.getElementById("bkExcel").addEventListener("click", async ()=>{
+    try{
+      bkStatus("Preparing Excel...");
+      const data = await api("/api/export");
+      await ensureXLSX();
+      const wb = XLSX.utils.book_new();
+      const add=(name, rows)=>{ if(Array.isArray(rows) && rows.length) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), name.slice(0,31)); };
+      add("Accounts", data.accounts); add("Transactions", data.transactions); add("Categories", data.categories);
+      add("Budgets", data.budgets); add("Reminders", data.reminders); add("Bills", data.bills);
+      add("Investments", data.investments); add("InvTrades", data.investment_trades);
+      add("MTF", data.mtf_positions); add("MTFRepay", data.mtf_repayments);
+      add("DayTrades", data.day_trades); add("Targets", data.targets); add("Allocations", data.allocations);
+      if(!wb.SheetNames.length) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet([{note:"No data"}]), "Data");
+      XLSX.writeFile(wb, `apexbooks-data-${new Date().toISOString().slice(0,10)}.xlsx`);
+      bkStatus("Excel downloaded.");
+    }catch(e){ console.error(e); bkStatus("Excel download failed.", true); toast("Excel export failed"); }
+  });
+  document.getElementById("bkPdf").addEventListener("click", async ()=>{
+    try{
+      bkStatus("Preparing PDF...");
+      const data = await api("/api/export");
+      const rows=(arr, cols)=> (arr||[]).slice(0,200).map(r=>`<tr>${cols.map(c=>`<td>${esc(r[c.key]??"")}</td>`).join("")}</tr>`).join("") || `<tr><td colspan="${cols.length}" class="muted">No data</td></tr>`;
+      const table=(title, arr, cols)=>`<h2>${esc(title)} (${(arr||[]).length})</h2><table><thead><tr>${cols.map(c=>`<th>${esc(c.label)}</th>`).join("")}</tr></thead><tbody>${rows(arr,cols)}</tbody></table>`;
+      const html = `<!doctype html><html><head><meta charset="utf-8"><title>ApexBooks Backup</title>
+        <style>body{font-family:Arial,sans-serif;padding:20px;color:#111} h1{margin:0 0 6px} h2{margin:22px 0 8px;font-size:16px} table{width:100%;border-collapse:collapse;font-size:11px;margin-bottom:8px} th,td{border:1px solid #ddd;padding:5px;text-align:left;vertical-align:top} th{background:#f5f7fb} .muted{color:#666}</style>
+      </head><body>
+        <h1>ApexBooks data backup</h1>
+        <div class="muted">Exported on ${esc(new Date().toLocaleString("en-IN"))}</div>
+        ${table("Accounts", data.accounts, [{key:"name",label:"Name"},{key:"type",label:"Type"},{key:"openingBalance",label:"Opening"}])}
+        ${table("Transactions", data.transactions, [{key:"date",label:"Date"},{key:"type",label:"Type"},{key:"amount",label:"Amount"},{key:"paymentMethod",label:"Method"},{key:"merchant",label:"Merchant"},{key:"description",label:"Description"}])}
+        ${table("Investments", data.investments, [{key:"assetType",label:"Type"},{key:"symbol",label:"Symbol"},{key:"name",label:"Name"},{key:"quantity",label:"Qty"},{key:"avgPrice",label:"Avg"},{key:"currentPrice",label:"LTP"}])}
+        ${table("Investment trades", data.investment_trades, [{key:"date",label:"Date"},{key:"type",label:"Type"},{key:"quantity",label:"Qty"},{key:"price",label:"Price"},{key:"total",label:"Total"}])}
+        <script>window.onload=()=>window.print()<\/script>
+      </body></html>`;
+      const w = window.open("", "_blank");
+      if(!w){ bkStatus("Popup blocked. Allow popups and try again.", true); return; }
+      w.document.open(); w.document.write(html); w.document.close();
+      bkStatus("PDF print window opened. Save as PDF there.");
+    }catch(e){ console.error(e); bkStatus("PDF export failed.", true); toast("PDF export failed"); }
+  });
+  document.getElementById("bkRestore").addEventListener("change", async (ev)=>{
+    const file = ev.target.files && ev.target.files[0];
+    ev.target.value = "";
+    if(!file) return;
+    if(!confirm("Restore this backup? This will replace your current data.")) return;
+    try{
+      bkStatus("Restoring backup...");
+      const text = await file.text();
+      const data = JSON.parse(text);
+      await api("/api/import", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(data)});
+      bkStatus("Backup restored. Reloading...");
+      toast("Backup restored");
+      await bootApp();
+      navigate("settings");
+    }catch(e){ console.error(e); bkStatus("Restore failed. Check the file.", true); toast(e.data?.error||"Restore failed"); }
+  });
+
+  const demoLoad=document.getElementById("demoLoad");
+  if(demoLoad) demoLoad.addEventListener("click", async ()=>{
+    try{ await api("/api/demo/load",{method:"POST"}); toast("Demo data loaded"); renderView(state.view); }
+    catch(e){ toast(e.data?.error||"Failed"); }
+  });
+  const demoClear=document.getElementById("demoClear");
+  if(demoClear) demoClear.addEventListener("click", async ()=>{
+    if(!confirm("Clear demo data?")) return;
+    try{ await api("/api/demo/clear",{method:"POST"}); toast("Demo data cleared"); renderView(state.view); }
+    catch(e){ toast(e.data?.error||"Failed"); }
+  });
+
+  document.getElementById("settingsLogout").addEventListener("click", async ()=>{
+    try{ await api("/api/auth/logout",{method:"POST"}); }catch{}
+    state.user=null; renderAuth("login");
   });
 }
 

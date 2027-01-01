@@ -300,6 +300,25 @@ tbody tr:last-child td{border-bottom:none}
 .sidebar-backdrop{position:fixed;inset:0;background:rgba(2,6,12,.5);z-index:69;display:none}
 .sidebar-backdrop.open{display:block}
 
+/* ---------- Card tables (all screens) ---------- */
+.table-wrap{overflow-x:visible}
+table.mtable{display:block;width:100%;font-size:13px}
+table.mtable thead{display:none}
+table.mtable tbody{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:14px}
+table.mtable tr{display:block;background:linear-gradient(180deg,var(--surface) 0%,var(--surface2) 100%);border:1px solid var(--border);border-radius:16px;padding:6px 14px;box-shadow:var(--shadow);transition:transform .15s ease, box-shadow .15s ease}
+table.mtable tr:hover{transform:translateY(-2px);box-shadow:0 10px 28px rgba(15,23,42,.10)}
+table.mtable tbody tr:last-child{margin-bottom:0}
+table.mtable td{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px dashed var(--border);text-align:right;white-space:normal;min-width:0;vertical-align:middle}
+table.mtable td:last-child{border-bottom:none}
+table.mtable td:before{content:attr(data-label);color:var(--muted);font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;text-align:left;flex:0 0 42%;line-height:1.35;padding-top:2px}
+table.mtable td[data-label=""]:before{display:none}
+table.mtable td[colspan]{display:block;border-bottom:none;padding:0}
+table.mtable td .mval{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:6px;text-align:right;font-weight:500}
+table.mtable td .mval .input, table.mtable td .mval select{width:100%;min-width:0!important}
+table.mtable td .mval .badge{margin-left:auto}
+table.mtable td[colspan] .mval{display:block;text-align:center}
+table.mtable td[colspan] .empty{padding:18px 4px}
+
 /* ---------- Mobile view ---------- */
 @media (max-width:720px){
   .main{padding:12px 12px calc(90px + env(safe-area-inset-bottom))}
@@ -367,3 +386,14 @@ tbody tr:last-child td{border-bottom:none}
   table.mtable td[colspan] .mval{display:block;text-align:center}
   table.mtable td[colspan] .empty{padding:14px 4px}
 }
+
+/* Settings module cards vertical */
+.module-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-top:8px}
+.module-card{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px 16px;background:linear-gradient(180deg,var(--surface) 0%,var(--surface2) 100%);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow)}
+.module-card-text{min-width:0}
+.module-card .module-name{font-weight:700;margin-bottom:4px}
+.module-card .module-desc{font-size:12px;color:var(--muted);line-height:1.45}
+.backup-actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.btn.danger{background:#dc2626;color:#fff;border-color:#dc2626}
+.btn.danger:hover{filter:brightness(.95)}
+#themeTopBtn{flex:0 0 auto}

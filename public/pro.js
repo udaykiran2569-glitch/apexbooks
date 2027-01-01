@@ -1037,10 +1037,10 @@ renderSettings = async function(c){
   card.className = "card"; card.style.marginTop = "16px";
   card.innerHTML = `
     <div class="card-head"><div><h3 class="card-title">Modules</h3><div class="card-sub">Switch sections on or off. Hidden sections are removed from the menu and the dashboard.</div></div></div>
-    <div class="module-list">
+    <div class="module-list module-cards">
       ${mods.map(m=>`
-        <div class="module-row">
-          <div><div class="module-name">${esc(m.label)}</div><div class="module-desc">${esc(m.desc)}</div></div>
+        <div class="module-card">
+          <div class="module-card-text"><div class="module-name">${esc(m.label)}</div><div class="module-desc">${esc(m.desc)}</div></div>
           <label class="switch" title="${esc(m.label)}"><input type="checkbox" data-module="${m.key}" ${window.isModuleOn(m.key)?"checked":""}><span class="switch-track"></span></label>
         </div>`).join("")}
     </div>`;

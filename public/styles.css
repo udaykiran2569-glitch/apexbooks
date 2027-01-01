@@ -164,8 +164,9 @@ label{font-size:12px;color:var(--muted);display:block;margin-bottom:5px;font-wei
 
 /* ---------- Tables ---------- */
 .table-wrap{overflow-x:auto;max-width:100%}
-/* Keep the Edit / Delete column of investment tables visible without scrolling */
-table.inv-table th:last-child, table.inv-table td:last-child{position:sticky;right:0;background:var(--surface);box-shadow:-8px 0 8px -8px rgba(0,0,0,.22)}
+/* Investment tables: simple single-line table, keep Edit/Del visible */
+.table-wrap:has(.inv-table){overflow-x:auto}
+table.inv-table th:last-child, table.inv-table td:last-child{position:sticky;right:0;background:var(--surface);box-shadow:-8px 0 8px -8px rgba(0,0,0,.22);white-space:nowrap}
 table.inv-table tbody tr:hover td:last-child{background:var(--surface2)}
 table{width:100%;border-collapse:collapse;font-size:13px}
 th,td{padding:10px 12px;border-bottom:1px solid var(--border);text-align:left;white-space:nowrap}
@@ -425,3 +426,15 @@ table.mtable td[colspan] .empty{padding:18px 4px}
 .alloc-row{display:flex;justify-content:space-between;gap:8px;margin-bottom:3px}
 .alloc-bar{height:8px;border-radius:999px;background:var(--surface2);overflow:hidden}
 .alloc-fill{height:100%;border-radius:999px;background:var(--primary)}
+
+/* Investment tables: keep simple single-line horizontal table (not cards) */
+table.inv-table.mtable{display:table;width:100%;font-size:13px}
+table.inv-table.mtable thead{display:table-header-group}
+table.inv-table.mtable tbody{display:table-row-group;grid-template-columns:none;gap:0}
+table.inv-table.mtable tr{display:table-row;background:transparent;border:none;border-radius:0;padding:0;margin:0;box-shadow:none;transform:none}
+table.inv-table.mtable tr:hover{transform:none;box-shadow:none}
+table.inv-table.mtable td{display:table-cell;align-items:inherit;justify-content:inherit;gap:0;padding:8px 10px;border-bottom:1px solid var(--border);text-align:left;white-space:nowrap}
+table.inv-table.mtable td:before{content:none;display:none}
+table.inv-table.mtable td .mval{display:inline;flex:none;justify-content:inherit;gap:0}
+table.inv-table.mtable td:last-child{border-bottom:1px solid var(--border)}
+table.inv-table.mtable td[colspan]{display:table-cell}

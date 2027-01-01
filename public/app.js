@@ -214,6 +214,45 @@ const VIEW_SUBS = {
   settings:"Backup, restore, demo data and account",
 };
 
+// ---------- Mobile: responsive tables (cards on small screens) ----------
+function enhanceTables(root){
+  if(!root) return;
+  root.querySelectorAll("table").forEach(t=>{
+    if(t.classList.contains("mtable")) return;
+    const heads = Array.from(t.querySelectorAll("thead th")).map(th=>th.textContent.trim());
+    if(!heads.length) return;
+    t.querySelectorAll("tbody tr").forEach(tr=>{
+      const tds = Array.from(tr.children).filter(el=>el.tagName==="TD");
+      tds.forEach((td,i)=>{
+        if(td.hasAttribute("colspan")){ td.dataset.label=""; return; }
+        td.dataset.label = heads[i] || "";
+        if(!td.querySelector(".mval")){
+          const span=document.createElement("span");
+          span.className="mval";
+          while(td.firstChild) span.appendChild(td.firstChild);
+          td.appendChild(span);
+        }
+      });
+    });
+    t.classList.add("mtable");
+  });
+}
+let __tblTick=false;
+function scheduleEnhance(){
+  if(__tblTick) return;
+  __tblTick=true;
+  requestAnimationFrame(()=>{
+    __tblTick=false;
+    enhanceTables(document.getElementById("viewContent"));
+    enhanceTables(document.getElementById("modal"));
+  });
+}
+function setSidebar(open){
+  const sb=document.getElementById("sidebar"), bd=document.getElementById("sidebarBackdrop");
+  if(sb) sb.classList.toggle("open", !!open);
+  if(bd) bd.classList.toggle("open", !!open);
+}
+
 function initialsOf(name){
   const parts=String(name||"").trim().split(/\s+/).filter(Boolean);
   if(!parts.length) return "U";
@@ -248,6 +287,7 @@ function renderShell(){
         </div>
       </div>
     </aside>
+    <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
     <main class="main">
       <div class="topbar">
         <div class="topbar-left">
@@ -273,14 +313,16 @@ function renderShell(){
   <div class="toast" id="toast"></div>`;
   document.querySelectorAll(".nav-item[data-view]").forEach(n=>n.addEventListener("click",()=>navigate(n.dataset.view)));
   document.querySelectorAll(".bn-item[data-view]").forEach(n=>n.addEventListener("click",()=>navigate(n.dataset.view)));
-  document.getElementById("bnMenu").addEventListener("click",()=>document.getElementById("sidebar").classList.toggle("open"));
+  document.getElementById("bnMenu").addEventListener("click",()=>setSidebar(!document.getElementById("sidebar").classList.contains("open")));
+  const sbBd=document.getElementById("sidebarBackdrop");
+  if(sbBd) sbBd.addEventListener("click",()=>setSidebar(false));
   document.getElementById("themeToggle").addEventListener("click",()=>{
     setTheme(state.theme==="light"?"dark":"light");
     const t=document.getElementById("themeToggle");
     if(t){ const isLight=state.theme==="light"; t.innerHTML=`<span class="nav-ico">${ico(isLight?"moon":"sun")}</span><span class="nav-label">${isLight?"Dark mode":"Light mode"}</span>`; }
     renderView(state.view);
   });
-  document.getElementById("menuToggle").addEventListener("click",()=>document.getElementById("sidebar").classList.toggle("open"));
+  document.getElementById("menuToggle").addEventListener("click",()=>setSidebar(!document.getElementById("sidebar").classList.contains("open")));
   document.getElementById("collapseBtn").addEventListener("click",()=>{
     const collapsed=document.body.classList.toggle("nav-collapsed");
     localStorage.setItem("navCollapsed", collapsed?"1":"0");
@@ -291,7 +333,7 @@ function renderShell(){
     if(e.key==="Enter"){
       state.pendingSearch=gs.value.trim();
       navigate("transactions");
-      document.getElementById("sidebar").classList.remove("open");
+      setSidebar(false);
     }
   });
   document.getElementById("logoutBtn").addEventListener("click", async ()=>{
@@ -312,7 +354,7 @@ function navigate(view){
   const sub=document.getElementById("viewSub");
   if(sub) sub.textContent = view==="dashboard" ? `Welcome back, ${String(state.user?.name||"").split(/\s+/)[0]||"there"}. ${VIEW_SUBS[view]}.` : (VIEW_SUBS[view]||"");
   const qa=document.getElementById("quickAdd"); if(qa) qa.style.display = view==="add" ? "" : "none";
-  document.getElementById("sidebar").classList.remove("open");
+  setSidebar(false);
   renderView(view);
 }
 
@@ -337,6 +379,7 @@ async function renderView(view){
     else if(view==="import") await renderImport(c);
     else if(view==="categories") await renderCategories(c);
     else if(view==="settings") await renderSettings(c);
+    enhanceTables(c);
   }catch(e){ c.innerHTML=`<div class="card">Error: ${esc(e?.data?.error||e.message||e)}</div>`; }
 }
 
@@ -1099,4 +1142,5 @@ async function bootApp(){
 window.attachTxActions = () => { if(window.attachTxActions2) window.attachTxActions2(); };
 
 setTheme(state.theme);
+new MutationObserver(scheduleEnhance).observe(document.body,{childList:true,subtree:true});
 bootApp();

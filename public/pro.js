@@ -836,7 +836,7 @@ let reportFrom = "", reportTo = "", reportGroup = "monthly", reportData = null;
 
 async function ensureXLSX(){
   if(window.XLSX) return;
-  await new Promise((res,rej)=>{ const s=document.createElement("script"); s.src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js"; s.onload=res; s.onerror=rej; document.head.appendChild(s); });
+  await new Promise((res,rej)=>{ const s=document.createElement("script"); s.src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"; s.onload=res; s.onerror=rej; document.head.appendChild(s); });
 }
 
 window.renderReports = async function(c){

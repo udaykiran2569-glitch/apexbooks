@@ -1028,7 +1028,7 @@ function exportXLSX(){
   } else {
     // load sheetjs
     const s=document.createElement("script");
-    s.src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js";
+    s.src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js";
     s.onload=exportXLSX;
     document.head.appendChild(s);
   }
@@ -1125,7 +1125,7 @@ async function ensureXLSX(){
   if(window.XLSX) return;
   await new Promise((res,rej)=>{
     const s=document.createElement("script");
-    s.src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js";
+    s.src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js";
     s.onload=res; s.onerror=rej;
     document.head.appendChild(s);
   });

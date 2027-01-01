@@ -245,6 +245,12 @@ const VIEW_SUBS = {
 function enhanceTables(root){
   if(!root) return;
   root.querySelectorAll("table").forEach(t=>{
+    if(t.classList.contains("inv-table")){
+      t.classList.remove("mtable");
+      t.querySelectorAll("td[data-label]").forEach(td=>{ td.removeAttribute("data-label"); });
+      t.querySelectorAll("td > .mval").forEach(span=>{ const td=span.parentNode; while(span.firstChild) td.insertBefore(span.firstChild, span); td.removeChild(span); });
+      return;
+    }
     if(t.classList.contains("mtable")) return;
     const heads = Array.from(t.querySelectorAll("thead th")).map(th=>th.textContent.trim());
     if(!heads.length) return;

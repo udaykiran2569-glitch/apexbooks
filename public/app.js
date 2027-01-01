@@ -669,14 +669,21 @@ async function renderAccounts(c){
     <div id="accTx" style="margin-top:12px"></div>
   </div>`;
   const grid=document.getElementById("accGrid");
+  const accIcon=(type)=>{
+    const t=String(type||"").toLowerCase();
+    if(t.includes("cash")) return "💵"; if(t.includes("credit")) return "💳"; if(t.includes("loan")) return "🏦"; if(t.includes("upi")) return "📱"; if(t.includes("wallet")) return "👛"; if(t.includes("saving")) return "🏛️"; if(t.includes("current")) return "🏢"; return "💰";
+  };
   grid.innerHTML = state.accounts.map(a=>`
-    <div class="card kpi">
-      <div class="label">${esc(a.type)}</div>
-      <div style="font-weight:600">${esc(a.name)}</div>
-      <div class="value">${money(a.balance)}</div>
-      <div class="flex" style="margin-top:8px">
-        <button class="btn ghost" data-edit-acc="${a.id}">Edit</button>
-        <button class="btn ghost" data-del-acc="${a.id}">Delete</button>
+    <div class="account-card">
+      <div class="account-card-top">
+        <div class="account-icon">${accIcon(a.type)}</div>
+        <div class="account-type">${esc(a.type)}</div>
+      </div>
+      <div class="account-name">${esc(a.name)}</div>
+      <div class="account-balance">${money(a.balance)}</div>
+      <div class="account-actions">
+        <button class="btn ghost sm" data-edit-acc="${a.id}">Edit</button>
+        <button class="btn ghost sm" data-del-acc="${a.id}">Delete</button>
       </div>
     </div>`).join("");
   document.getElementById("addAcc").addEventListener("click",()=>openAccountModal());

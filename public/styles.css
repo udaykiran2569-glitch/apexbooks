@@ -397,3 +397,31 @@ table.mtable td[colspan] .empty{padding:18px 4px}
 .btn.danger{background:#dc2626;color:#fff;border-color:#dc2626}
 .btn.danger:hover{filter:brightness(.95)}
 #themeTopBtn{flex:0 0 auto}
+
+/* Attractive account cards */
+.account-card{background:linear-gradient(135deg,var(--surface) 0%,var(--surface2) 100%);border:1px solid var(--border);border-radius:18px;padding:18px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:8px;transition:transform .16s ease,box-shadow .16s ease;position:relative;overflow:hidden}
+.account-card::before{content:"";position:absolute;inset:-40% -20% auto auto;width:140px;height:140px;border-radius:50%;background:radial-gradient(circle,rgba(99,102,241,.18),transparent 70%);pointer-events:none}
+.account-card:hover{transform:translateY(-3px);box-shadow:0 12px 30px rgba(15,23,42,.12)}
+.account-card-top{display:flex;align-items:center;gap:10px}
+.account-icon{font-size:26px;line-height:1;width:44px;height:44px;display:grid;place-items:center;border-radius:12px;background:var(--surface2);border:1px solid var(--border)}
+.account-type{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+.account-name{font-size:16px;font-weight:700;margin-top:2px}
+.account-balance{font-size:24px;font-weight:800;color:var(--primary);margin-top:4px}
+.account-actions{display:flex;gap:8px;margin-top:8px}
+
+/* Category cards */
+.cat-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;margin-top:6px}
+.cat-row{display:flex;align-items:center;gap:12px;padding:12px 14px;background:linear-gradient(180deg,var(--surface) 0%,var(--surface2) 100%);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow);transition:transform .15s ease}
+.cat-row:hover{transform:translateY(-2px)}
+.cat-avatar{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;font-weight:800;font-size:16px;border:1px solid transparent;flex:0 0 auto}
+.cat-info{flex:1;min-width:0}
+.cat-name{font-weight:700;font-size:14px;line-height:1.2}
+.cat-sub{font-size:11.5px;color:var(--muted);margin-top:2px}
+.cat-actions{display:flex;gap:6px;flex:0 0 auto}
+
+/* Allocation list under donut */
+.alloc-list{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.alloc-item{font-size:12.5px}
+.alloc-row{display:flex;justify-content:space-between;gap:8px;margin-bottom:3px}
+.alloc-bar{height:8px;border-radius:999px;background:var(--surface2);overflow:hidden}
+.alloc-fill{height:100%;border-radius:999px;background:var(--primary)}

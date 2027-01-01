@@ -82,7 +82,7 @@ function renderDashboard(c){
     </div>
     <div class="grid cols-2" style="margin-top:16px">
       <div class="card"><h3 class="section-title">Expense by category</h3><div class="chart-box"><canvas id="chartCat"></canvas></div></div>
-      <div class="card"><h3 class="section-title">Portfolio allocation</h3><div class="chart-box"><canvas id="chartAlloc"></canvas></div></div>
+      <div class="card"><h3 class="section-title">Portfolio allocation</h3><div class="chart-box"><canvas id="chartAlloc"></canvas></div><div id="allocList" class="alloc-list"></div></div>
     </div>
     <div class="grid cols-2" style="margin-top:16px">
       <div class="card"><h3 class="section-title">Recent transactions</h3>${renderTxTable(d.recent)}</div>
@@ -96,6 +96,14 @@ function renderDashboard(c){
     charts.cat = new Chart(document.getElementById("chartCat"),{type:"doughnut",data:{labels:catLabels,datasets:[{data:d.categoryBreakdown.map(x=>x.total)}]},options:{responsive:true,maintainAspectRatio:false}});
     const alloc = inv.allocation||[];
     charts.alloc = new Chart(document.getElementById("chartAlloc"),{type:"doughnut",data:{labels:alloc.length?alloc.map(x=>x.assetType):["No holdings"],datasets:[{data:alloc.length?alloc.map(x=>x.total):[1],backgroundColor:alloc.length?undefined:["#e5e7eb"]}]},options:{responsive:true,maintainAspectRatio:false}});
+    const allocTotal = alloc.reduce((s,x)=>s+Number(x.total||0),0) || 1;
+    const allocList = document.getElementById("allocList");
+    if(allocList){
+      allocList.innerHTML = alloc.length ? alloc.map(x=>{
+        const pct = (Number(x.total||0)/allocTotal*100);
+        return `<div class="alloc-item"><div class="alloc-row"><span>${esc(x.assetType)}</span><span>${money(x.total)} · ${pct.toFixed(1)}%</span></div><div class="alloc-bar"><div class="alloc-fill" style="width:${pct}%"></div></div></div>`;
+      }).join("") : `<div class="empty">No allocation data</div>`;
+    }
   })();
 }
 window.renderDashboard = renderDashboard;

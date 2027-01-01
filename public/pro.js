@@ -363,12 +363,18 @@ window.renderDashboard = window.renderDashboard;
 // ---------- Categories ----------
 function catRows(rows){
   if(!rows.length) return `<div class="empty">No categories</div>`;
-  return `<div class="table-wrap"><table><thead><tr><th>Category</th><th class="right">Transactions</th><th></th></tr></thead><tbody>`+
-    rows.map(x=>`<tr>
-      <td><strong>${esc(x.name)}</strong> ${x.isDefault?'<span class="badge">Default</span>':""}</td>
-      <td class="right num">${Number(x.txCount||0)}</td>
-      <td class="right"><button class="btn ghost sm" data-edit-cat="${x.id}">Edit</button><button class="btn ghost sm" data-del-cat="${x.id}">Delete</button></td>
-    </tr>`).join("")+`</tbody></table></div>`;
+  const catColor=(name)=>{
+    const pal=["#6366f1","#ec4899","#f59e0b","#10b981","#3b82f6","#8b5cf6","#ef4444","#14b8a6","#f97316","#06b6d4"];
+    let h=0; for(const ch of String(name||"")) h=(h*31+ch.charCodeAt(0))>>>0;
+    return pal[h%pal.length];
+  };
+  return `<div class="cat-list">`+
+    rows.map(x=>{ const col=catColor(x.name); return `
+      <div class="cat-row">
+        <div class="cat-avatar" style="background:${col}1f;color:${col};border-color:${col}55">${esc(String(x.name||"?").trim().charAt(0).toUpperCase())}</div>
+        <div class="cat-info"><div class="cat-name">${esc(x.name)} ${x.isDefault?'<span class="badge">Default</span>':""}</div><div class="cat-sub">${Number(x.txCount||0)} transaction(s)</div></div>
+        <div class="cat-actions"><button class="btn ghost sm" data-edit-cat="${x.id}">Edit</button><button class="btn ghost sm" data-del-cat="${x.id}">Delete</button></div>
+      </div>`; }).join("")+`</div>`;
 }
 
 window.renderCategories = async function(c){

@@ -1246,6 +1246,8 @@ async function renderSettings(c){
   document.getElementById("bkPdf").addEventListener("click", async ()=>{
     try{
       bkStatus("Preparing PDF...");
+      const w = window.open("", "_blank");
+      if(!w){ bkStatus("Popup blocked. Allow popups and try again.", true); return; }
       const data = await api("/api/export");
       const rows=(arr, cols)=> (arr||[]).slice(0,200).map(r=>`<tr>${cols.map(c=>`<td>${esc(r[c.key]??"")}</td>`).join("")}</tr>`).join("") || `<tr><td colspan="${cols.length}" class="muted">No data</td></tr>`;
       const table=(title, arr, cols)=>`<h2>${esc(title)} (${(arr||[]).length})</h2><table><thead><tr>${cols.map(c=>`<th>${esc(c.label)}</th>`).join("")}</tr></thead><tbody>${rows(arr,cols)}</tbody></table>`;
@@ -1260,8 +1262,6 @@ async function renderSettings(c){
         ${table("Investment trades", data.investment_trades, [{key:"date",label:"Date"},{key:"type",label:"Type"},{key:"quantity",label:"Qty"},{key:"price",label:"Price"},{key:"total",label:"Total"}])}
         <script>window.onload=()=>window.print()<\/script>
       </body></html>`;
-      const w = window.open("", "_blank");
-      if(!w){ bkStatus("Popup blocked. Allow popups and try again.", true); return; }
       w.document.open(); w.document.write(html); w.document.close();
       bkStatus("PDF print window opened. Save as PDF there.");
     }catch(e){ console.error(e); bkStatus("PDF export failed.", true); toast("PDF export failed"); }

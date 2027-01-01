@@ -147,7 +147,7 @@ async function renderInvestments(c){
         <td class="right">${money(t.price)}</td>
         <td class="right">${money(t.amount)}</td>
         <td class="right" style="color:${H.plClass(t.realizedPl)}">${t.txnType==="Sell"?money(t.realizedPl):"-"}</td>
-        <td><button class="btn ghost" data-del-trade="${t.id}">Del</button></td>
+        <td><button class="btn ghost" data-edit-trade="${t.id}">Edit</button><button class="btn ghost" data-del-trade="${t.id}">Del</button></td>
       </tr>`).join(""):`<tr><td colspan="8"><div class="empty">No trades yet</div></td></tr>`}
       </tbody></table></div>
     </div>
@@ -162,6 +162,10 @@ async function renderInvestments(c){
   document.querySelectorAll("[data-del-inv]").forEach(b=>b.addEventListener("click",async ()=>{
     if(!confirm("Delete this holding and all its trades?")) return;
     try{ await api("/api/investments/"+b.dataset.delInv,{method:"DELETE"}); toast("Deleted"); renderInvestments(c); }catch(e){ toast(e.data?.error||"Failed"); }
+  }));
+  document.querySelectorAll("[data-edit-trade]").forEach(b=>b.addEventListener("click",()=>{
+    const t=trades.find(x=>x.id===Number(b.dataset.editTrade));
+    if(t) openTradeModal(holdings,t);
   }));
   document.querySelectorAll("[data-del-trade]").forEach(b=>b.addEventListener("click",async ()=>{
     if(!confirm("Delete this trade? The holding will be recalculated.")) return;
@@ -211,24 +215,26 @@ function openInvModal(h=null){
   });
 }
 
-function openTradeModal(holdings){
+function openTradeModal(holdings, trade=null){
   if(!holdings.length){ toast("Add a holding first"); return; }
+  const isEdit=!!trade;
+  const type=trade?.txnType||"Buy";
   H.openModal(`
-    <h2>Record investment trade</h2>
+    <h2>${isEdit?"Edit investment trade":"Record investment trade"}</h2>
     <div class="form-grid">
-      <div><label>Holding</label><select class="input" id="trHolding">${holdings.map(h=>`<option value="${h.id}">${esc(h.symbol)} (${esc(h.assetType)}) - qty ${Number(h.quantity).toFixed(2)}</option>`).join("")}</select></div>
-      <div><label>Type</label><select class="input" id="trType">${TRADE_TYPES.map(x=>`<option>${x}</option>`).join("")}</select></div>
-      <div><label>Date</label><input class="input" id="trDate" type="date" value="${new Date().toISOString().slice(0,10)}"></div>
-      <div><label>Quantity</label><input class="input" id="trQty" type="number" step="0.0001"></div>
-      <div><label>Price (₹)</label><input class="input" id="trPrice" type="number" step="0.01"></div>
-      <div><label>Charges (₹)</label><input class="input" id="trCharges" type="number" step="0.01" value="0"></div>
-      <div id="trAmountWrap" style="display:none"><label>Dividend amount (₹)</label><input class="input" id="trAmount" type="number" step="0.01"></div>
-      <div id="trRatioWrap" style="display:none"><label>Split ratio (new units per old unit)</label><input class="input" id="trRatio" type="number" step="0.0001" placeholder="e.g. 2 for 1:2 split"></div>
-      <div style="grid-column:1/-1"><label>Notes</label><input class="input" id="trNotes"></div>
+      <div><label>Holding</label><select class="input" id="trHolding" ${isEdit?"disabled":""}>${holdings.map(h=>`<option value="${h.id}" ${trade?.investmentId===h.id?"selected":""}>${esc(h.symbol)} (${esc(h.assetType)}) - qty ${Number(h.quantity).toFixed(2)}</option>`).join("")}</select></div>
+      <div><label>Type</label><select class="input" id="trType">${TRADE_TYPES.map(x=>`<option ${type===x?"selected":""}>${x}</option>`).join("")}</select></div>
+      <div><label>Date</label><input class="input" id="trDate" type="date" value="${trade?.date?String(trade.date).slice(0,10):new Date().toISOString().slice(0,10)}"></div>
+      <div><label>Quantity</label><input class="input" id="trQty" type="number" step="0.0001" value="${trade?.quantity??""}"></div>
+      <div><label>Price (₹)</label><input class="input" id="trPrice" type="number" step="0.01" value="${trade?.price??""}"></div>
+      <div><label>Charges (₹)</label><input class="input" id="trCharges" type="number" step="0.01" value="${trade?.charges??0}"></div>
+      <div id="trAmountWrap" style="display:none"><label>Dividend amount (₹)</label><input class="input" id="trAmount" type="number" step="0.01" value="${trade?.amount??""}"></div>
+      <div id="trRatioWrap" style="display:none"><label>Split ratio (new units per old unit)</label><input class="input" id="trRatio" type="number" step="0.0001" placeholder="e.g. 2 for 1:2 split" value="${trade?.ratio??""}"></div>
+      <div style="grid-column:1/-1"><label>Notes</label><input class="input" id="trNotes" value="${esc(trade?.notes||"")}"></div>
     </div>
     <div class="muted" style="margin-top:8px;font-size:12px">Sell uses average purchase price to calculate realised profit or loss. Bonus and split do not add cost.</div>
     <div style="margin-top:14px;display:flex;gap:8px">
-      <button class="btn primary" id="trSave">Save trade</button>
+      <button class="btn primary" id="trSave">${isEdit?"Save changes":"Save trade"}</button>
       <button class="btn" id="trCancel">Cancel</button>
     </div>`);
   const typeSel=document.getElementById("trType");
@@ -251,12 +257,16 @@ function openTradeModal(holdings){
       notes:document.getElementById("trNotes").value
     };
     try{
-      try{ await api("/api/investments/trades",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)}); }
-      catch(e){
-        if(e.status===409){ if(!confirm("Possible duplicate trade. Save anyway?")) return; await api("/api/investments/trades",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...payload,force:true})}); }
-        else throw e;
+      if(isEdit){
+        await api("/api/investments/trades/"+trade.id,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+      } else {
+        try{ await api("/api/investments/trades",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)}); }
+        catch(e){
+          if(e.status===409){ if(!confirm("Possible duplicate trade. Save anyway?")) return; await api("/api/investments/trades",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...payload,force:true})}); }
+          else throw e;
+        }
       }
-      toast("Trade saved"); H.closeModal(); renderView(state.view);
+      toast(isEdit?"Trade updated":"Trade saved"); H.closeModal(); renderView(state.view);
     }catch(e){ toast(e.data?.error||"Failed"); }
   });
 }

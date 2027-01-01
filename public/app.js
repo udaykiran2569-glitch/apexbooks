@@ -1,5 +1,50 @@
 const API_BASE = "";
-const state = { user: null, view: "dashboard", accounts: [], categories: [], theme: localStorage.getItem("theme") || "light" };
+const state = { user: null, view: "dashboard", accounts: [], categories: [], modules: {}, theme: localStorage.getItem("theme") || "light" };
+
+// ---------- Modules (on/off switches in Settings) ----------
+const MODULE_DEFS = [
+  {key:"categories", label:"Category", desc:"Categories page and spending by category card", views:["categories"]},
+  {key:"reminders", label:"EMI alert", desc:"Reminders, EMI alerts and upcoming payments card", views:["reminders"]},
+  {key:"budgets", label:"Budget allocation", desc:"Budgets page, allocation rules and budget vs actual card", views:["budgets"]},
+  {key:"incomeexp", label:"Income & Expenditure", desc:"Income and expense pages and the cash flow chart", views:["income","expenses"]},
+  {key:"mtf", label:"MTF Position", desc:"MTF positions page and MTF snapshot on the dashboard", views:["mtf"]},
+  {key:"daytrading", label:"Trading journal", desc:"Trading journal page and trading snapshot on the dashboard", views:["daytrading"]},
+];
+function moduleStoreKey(user){ return "apexModules:" + ((user && (user.id || user.email)) || "user"); }
+function loadModules(user){
+  const out = {};
+  for(const m of MODULE_DEFS) out[m.key] = true;
+  try{
+    const raw = JSON.parse(localStorage.getItem(moduleStoreKey(user)) || "{}");
+    for(const m of MODULE_DEFS) if(raw[m.key] === false) out[m.key] = false;
+  }catch{}
+  return out;
+}
+function saveModules(){ try{ localStorage.setItem(moduleStoreKey(state.user), JSON.stringify(state.modules)); }catch{} }
+function moduleOn(key){ return state.modules[key] !== false; }
+function moduleHiddenViews(){
+  const hidden = new Set();
+  for(const m of MODULE_DEFS){ if(!moduleOn(m.key)) m.views.forEach(v=>hidden.add(v)); }
+  return hidden;
+}
+function syncModuleNav(){
+  const hidden = moduleHiddenViews();
+  document.querySelectorAll(".nav-item[data-view]").forEach(n=>{ n.style.display = hidden.has(n.dataset.view) ? "none" : ""; });
+  document.querySelectorAll(".nav-group").forEach(g=>{
+    const items = Array.from(g.querySelectorAll(".nav-item[data-view]"));
+    g.style.display = items.some(n=>n.style.display !== "none") ? "" : "none";
+  });
+}
+function setModule(key, on){
+  state.modules[key] = !!on;
+  saveModules();
+  syncModuleNav();
+  if(moduleHiddenViews().has(state.view)) navigate("dashboard");
+}
+window.MODULE_DEFS = MODULE_DEFS;
+window.isModuleOn = moduleOn;
+window.setModule = setModule;
+window.getModules = () => state.modules;
 
 function money(n){ return new Intl.NumberFormat("en-IN",{style:"currency",currency:"INR",maximumFractionDigits:2}).format(Number(n||0)); }
 function fmtDate(iso){ if(!iso) return ""; const [y,m,d]=iso.split("-"); return `${d}-${m}-${y}`; }
@@ -177,6 +222,7 @@ function initialsOf(name){
 
 function renderShell(){
   const app=document.getElementById("app");
+  const hiddenViews=moduleHiddenViews();
   if(localStorage.getItem("navCollapsed")==="1") document.body.classList.add("nav-collapsed");
   const themeIcon = state.theme==="light" ? "moon" : "sun";
   const themeLabel = state.theme==="light" ? "Dark mode" : "Light mode";
@@ -191,7 +237,7 @@ function renderShell(){
         <button class="icon-btn collapse-btn" id="collapseBtn" title="Collapse sidebar">${ico("chevL")}</button>
       </div>
       <nav class="nav">
-        ${NAV_GROUPS.map(([g,items])=>`<div class="nav-group"><div class="nav-group-label">${g}</div>${items.map(([k,l,i])=>`<div class="nav-item" data-view="${k}" title="${l}"><span class="nav-ico">${ico(i)}</span><span class="nav-label">${l}</span></div>`).join("")}</div>`).join("")}
+        ${NAV_GROUPS.map(([g,items])=>{ const vis=items.filter(([k])=>!hiddenViews.has(k)); return vis.length?`<div class="nav-group"><div class="nav-group-label">${g}</div>${vis.map(([k,l,i])=>`<div class="nav-item" data-view="${k}" title="${l}"><span class="nav-ico">${ico(i)}</span><span class="nav-label">${l}</span></div>`).join("")}</div>`:""; }).join("")}
       </nav>
       <div class="sidebar-foot">
         <button class="nav-item theme-btn" id="themeToggle"><span class="nav-ico">${ico(themeIcon)}</span><span class="nav-label" id="themeLabel">${themeLabel}</span></button>
@@ -257,6 +303,7 @@ function renderShell(){
 }
 
 function navigate(view){
+  if(moduleHiddenViews().has(view)) view="dashboard";
   state.view=view;
   document.querySelectorAll(".nav-item[data-view]").forEach(n=>n.classList.toggle("active", n.dataset.view===view));
   document.querySelectorAll(".bn-item[data-view]").forEach(n=>n.classList.toggle("active", n.dataset.view===view));
@@ -1043,6 +1090,7 @@ function closeModal(){ document.getElementById("modalBackdrop").classList.remove
 async function bootApp(){
   try { const d=await api("/api/me"); state.user=d.user; } catch { state.user=null; }
   if(!state.user){ renderAuth("login"); return; }
+  state.modules = loadModules(state.user);
   state.accounts = await api("/api/accounts").then(d=>d.accounts).catch(()=>[]);
   state.categories = await api("/api/categories").then(d=>d.categories).catch(()=>[]);
   renderShell();

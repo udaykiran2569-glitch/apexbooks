@@ -549,6 +549,49 @@ export async function handleModules(req: Request, url: URL, userId: number, meth
     logAudit(userId, "DELETE", "investment_trade", id, `${row.txnType} qty=${row.quantity}`);
     return json({ ok: true });
   }
+  if (invTradeMatch && method === "PUT") {
+    const id = Number(invTradeMatch[1]);
+    const row = db.query("SELECT * FROM investment_trades WHERE id=? AND userId=?").get(id, userId) as any;
+    if (!row) return notFound();
+    const inv = db.query("SELECT * FROM investments WHERE id=? AND userId=?").get(row.investmentId, userId) as any;
+    if (!inv) return badRequest("Holding not found");
+    const b = await readJson(req);
+    if (!b) return badRequest("Invalid request");
+    const txnType = String(b.txnType || row.txnType);
+    if (!TRADE_TYPES.includes(txnType)) return badRequest("Invalid transaction type");
+    const date = toIsoDate(String(b.date || row.date));
+    if (!date) return badRequest("Invalid date");
+    const qty = b.quantity != null ? Number(b.quantity || 0) : Number(row.quantity || 0);
+    const price = b.price != null ? Number(b.price || 0) : Number(row.price || 0);
+    const charges = b.charges != null ? Number(b.charges || 0) : Number(row.charges || 0);
+    const amount = txnType === "Dividend" ? Number(b.amount != null ? b.amount : row.amount || 0) : qty * price;
+    const ratio = txnType === "Split" ? Number(b.ratio != null ? b.ratio : row.ratio || 0) : null;
+    const notes = b.notes !== undefined ? (b.notes ? String(b.notes) : null) : row.notes;
+    if (qty < 0 || price < 0 || charges < 0) return badRequest("Values must be positive");
+    if (txnType !== "Dividend" && txnType !== "Bonus" && txnType !== "Split" && (qty <= 0 || price < 0)) return badRequest("Quantity and price are required");
+    if (txnType === "Dividend" && amount <= 0) return badRequest("Dividend amount is required");
+    if (txnType === "Split" && (!ratio || ratio <= 0)) return badRequest("Split ratio is required");
+    try {
+      db.exec("BEGIN");
+      db.query("DELETE FROM investment_trades WHERE id=? AND userId=?").run(id, userId);
+      rebuildHolding(inv.id);
+      if (txnType === "Sell") {
+        const after = db.query("SELECT quantity FROM investments WHERE id=?").get(inv.id) as any;
+        const avail = Number(after?.quantity || 0);
+        if (qty > avail + 0.0001) throw new Error(`You hold only ${avail} units`);
+      }
+      db.query(
+        "INSERT INTO investment_trades (id,userId,investmentId,date,txnType,quantity,price,amount,charges,ratio,notes) VALUES (?,?,?,?,?,?,?,?,?,?,?)"
+      ).run(id, userId, inv.id, date, txnType, qty, price, amount, charges, ratio, notes);
+      rebuildHolding(inv.id);
+      db.exec("COMMIT");
+    } catch (e: any) {
+      try { db.exec("ROLLBACK"); } catch {}
+      return badRequest(e?.message || "Could not update trade");
+    }
+    logAudit(userId, "UPDATE", "investment_trade", id, `${txnType} ${inv.symbol} qty=${qty} price=${price}`);
+    return json({ ok: true });
+  }
 
   // ===== MTF =====
   if (path === "/api/mtf" && method === "GET") {

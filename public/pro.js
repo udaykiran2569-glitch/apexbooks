@@ -139,6 +139,9 @@ window.renderDashboard = async function(c){
   const prevRate = prevInc > 0 ? (prevSavings / prevInc) * 100 : null;
   const rangeText = f.mode==="custom" ? `${fmtDate(f.from)} to ${fmtDate(f.to)}` : (RANGE_TEXT[f.mode] || "Selected period");
   const hasPrev = f.mode !== "all" && !!(d.prevRange && d.prevRange.from);
+  const modOn = window.isModuleOn || (()=>true);
+  const showIE = modOn("incomeexp"), showBudget = modOn("budgets"), showReminders = modOn("reminders"), showCats = modOn("categories"), showMtf = modOn("mtf"), showDay = modOn("daytrading");
+  const showTrading = showDay || showMtf;
 
   const kpi = (label, value, hint, iconName, color, delta, valueColor) => `
     <div class="card kpi">
@@ -241,7 +244,7 @@ window.renderDashboard = async function(c){
       <button class="qa-chip" data-go="bills">${ico("receipt")}Upload bill</button>
       <button class="qa-chip" data-go="import">${ico("upload")}Smart import</button>
       <button class="qa-chip" data-go="investments">${ico("briefcase")}Add investment</button>
-      <button class="qa-chip" data-go="daytrading">${ico("zap")}Add trade</button>
+      ${showDay?`<button class="qa-chip" data-go="daytrading">${ico("zap")}Add trade</button>`:""}
     </div>
   </div>
 
@@ -258,8 +261,8 @@ window.renderDashboard = async function(c){
     ${kpi("Savings", money(savings), `Savings rate ${rate.toFixed(1)}%`, "target", "blue", hasPrev?ppDelta(rate, prevRate, "vs prev period"):"", plColor(savings))}
   </div>
 
-  <div class="row-2">
-    <div class="card">
+  <div class="row-2 ${showIE?"":"single"}">
+    ${showIE?`<div class="card">
       <div class="card-head">
         <div><h3 class="card-title">Cash flow</h3><div class="card-sub">Income and expenses · ${esc(rangeText)}</div></div>
         <div class="flex" style="font-size:12px;color:var(--muted)">
@@ -268,55 +271,55 @@ window.renderDashboard = async function(c){
         </div>
       </div>
       ${hasSeries ? `<div class="chart-box"><canvas id="chartFlow"></canvas></div>` : `<div class="empty">No transactions in this period. Add a transaction to see your cash flow.</div>`}
-    </div>
+    </div>`:""}
     <div class="card">
       <div class="card-head"><h3 class="card-title">Portfolio allocation</h3></div>
       ${allocHtml}
     </div>
   </div>
 
-  <div class="row-2 equal">
+  <div class="row-2 equal ${showCats?"":"single"}">
     <div class="card">
       <div class="card-head"><div><h3 class="card-title">Net worth history</h3><div class="card-sub">Recorded daily from your accounts, holdings and loans</div></div></div>
       ${(d.netWorthHistory||[]).length >= 2 ? `<div class="chart-box sm"><canvas id="chartNW"></canvas></div>` : `<div class="empty">Net worth is ${money(d.netWorth)} today. The history chart builds as the dashboard records your net worth each day.</div>`}
     </div>
-    <div class="card">
+    ${showCats?`<div class="card">
       <div class="card-head"><div><h3 class="card-title">Spending by category</h3><div class="card-sub">${esc(rangeText)}</div></div></div>
       ${catBars}
-    </div>
+    </div>`:""}
   </div>
 
-  <div class="row-2 equal">
+  <div class="row-2 equal ${showReminders?"":"single"}">
     <div class="card">
       <div class="card-head"><h3 class="card-title">Top holdings</h3><button class="btn sm ghost" data-go="investments">View all</button></div>
       ${holdingsHtml}
     </div>
-    <div class="card">
+    ${showReminders?`<div class="card">
       <div class="card-head"><h3 class="card-title">Upcoming payments</h3><button class="btn sm ghost" data-go="reminders">View all</button></div>
       ${upcomingHtml}
-    </div>
+    </div>`:""}
   </div>
 
-  <div class="row-2 equal">
-    <div class="card">
+  <div class="row-2 equal ${showBudget?"":"single"}">
+    ${showBudget?`<div class="card">
       <div class="card-head"><h3 class="card-title">Budget vs actual</h3><button class="btn sm ghost" data-go="budgets">Manage</button></div>
       ${budgetHtml}
-    </div>
+    </div>`:""}
     <div class="card">
-      <div class="card-head"><h3 class="card-title">Savings goals</h3><button class="btn sm ghost" data-go="budgets">Set targets</button></div>
+      <div class="card-head"><h3 class="card-title">Savings goals</h3>${showBudget?`<button class="btn sm ghost" data-go="budgets">Set targets</button>`:""}</div>
       ${goals}
       <div class="muted" style="font-size:11.5px;margin-top:10px">Emergency fund shows money in cash, savings bank and UPI wallets.</div>
     </div>
   </div>
 
-  <div class="row-2 equal" style="margin-top:16px">
-    <div class="card">
-      <div class="card-head"><div><h3 class="card-title">Trading snapshot</h3><div class="card-sub">Intraday, F&amp;O and MTF (separate from investments)</div></div><button class="btn sm ghost" data-go="daytrading">Open journal</button></div>
-      <div class="grid cols-2" style="gap:12px">
-        <div class="kpi"><div class="label">Day trading net P/L</div><div class="value" style="color:${plColor(dt.netPl)}">${money(dt.netPl||0)}</div><div class="hint">${Number(dt.closedCount||0)} closed of ${Number(dt.total||0)} · Win rate ${Number(dt.winRate||0).toFixed(1)}%</div></div>
-        <div class="kpi"><div class="label">MTF outstanding</div><div class="value">${money(mtf.outstanding||0)}</div><div class="hint">${Number(mtf.openCount||0)} open · Interest ${money(mtf.accruedInterest||0)} · P/L ${money(mtf.pl||0)}</div></div>
+  <div class="row-2 equal ${showTrading?"":"single"}" style="margin-top:16px">
+    ${showTrading?`<div class="card">
+      <div class="card-head"><div><h3 class="card-title">Trading snapshot</h3><div class="card-sub">${showDay&&showMtf?"Intraday, F&amp;O and MTF (separate from investments)":showDay?"Intraday and F&amp;O (separate from investments)":"MTF positions and margin"}</div></div>${showDay?`<button class="btn sm ghost" data-go="daytrading">Open journal</button>`:""}</div>
+      <div class="grid ${showDay&&showMtf?"cols-2":"single"}" style="gap:12px">
+        ${showDay?`<div class="kpi"><div class="label">Day trading net P/L</div><div class="value" style="color:${plColor(dt.netPl)}">${money(dt.netPl||0)}</div><div class="hint">${Number(dt.closedCount||0)} closed of ${Number(dt.total||0)} · Win rate ${Number(dt.winRate||0).toFixed(1)}%</div></div>`:""}
+        ${showMtf?`<div class="kpi"><div class="label">MTF outstanding</div><div class="value">${money(mtf.outstanding||0)}</div><div class="hint">${Number(mtf.openCount||0)} open · Interest ${money(mtf.accruedInterest||0)} · P/L ${money(mtf.pl||0)}</div></div>`:""}
       </div>
-    </div>
+    </div>`:""}
     <div class="card">
       <div class="card-head"><h3 class="card-title">Recent transactions</h3><button class="btn sm ghost" data-go="transactions">View all</button></div>
       ${renderTxTable(d.recent || [])}
@@ -341,7 +344,7 @@ window.renderDashboard = async function(c){
   c.querySelectorAll("[data-go]").forEach(b=>b.addEventListener("click",()=>navigate(b.dataset.go)));
 
   // charts
-  if(hasSeries){
+  if(hasSeries && showIE){
     drawArea("chartFlow", series.map(s=>s.label), [
       { label: "Income", data: series.map(s=>s.income), color: C.green },
       { label: "Expense", data: series.map(s=>s.expense), color: C.red },
@@ -1023,6 +1026,30 @@ window.renderReports = async function(c){
   document.getElementById("rPdf").addEventListener("click", ()=>window.print());
 
   await run();
+};
+
+// ---------- Settings: module switches ----------
+const __proPrevSettings = renderSettings;
+renderSettings = async function(c){
+  await __proPrevSettings(c);
+  const mods = window.MODULE_DEFS || [];
+  const card = document.createElement("div");
+  card.className = "card"; card.style.marginTop = "16px";
+  card.innerHTML = `
+    <div class="card-head"><div><h3 class="card-title">Modules</h3><div class="card-sub">Switch sections on or off. Hidden sections are removed from the menu and the dashboard.</div></div></div>
+    <div class="module-list">
+      ${mods.map(m=>`
+        <div class="module-row">
+          <div><div class="module-name">${esc(m.label)}</div><div class="module-desc">${esc(m.desc)}</div></div>
+          <label class="switch" title="${esc(m.label)}"><input type="checkbox" data-module="${m.key}" ${window.isModuleOn(m.key)?"checked":""}><span class="switch-track"></span></label>
+        </div>`).join("")}
+    </div>`;
+  if(c.lastElementChild) c.insertBefore(card, c.lastElementChild); else c.appendChild(card);
+  card.querySelectorAll("input[data-module]").forEach(inp=>inp.addEventListener("change",()=>{
+    window.setModule(inp.dataset.module, inp.checked);
+    const def = mods.find(m=>m.key===inp.dataset.module);
+    toast(`${inp.checked?"Enabled":"Disabled"}${def?": "+def.label:""}`);
+  }));
 };
 
 // expose api for debugging? no.

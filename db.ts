@@ -264,6 +264,13 @@ export function migrate() {
     UNIQUE(userId, date),
     FOREIGN KEY(userId) REFERENCES users(id) ON DELETE CASCADE
   );
+
+  CREATE TABLE IF NOT EXISTS user_prefs (
+    userId INTEGER PRIMARY KEY,
+    data TEXT NOT NULL DEFAULT '{}',
+    updatedAt TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY(userId) REFERENCES users(id) ON DELETE CASCADE
+  );
   `);
 
   // Safe column upgrades for existing databases (keeps all old data)

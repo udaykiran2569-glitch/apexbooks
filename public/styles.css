@@ -286,6 +286,13 @@ tbody tr:last-child td{border-bottom:none}
 .switch input:checked + .switch-track:before{transform:translateX(20px)}
 .switch input:focus-visible + .switch-track{outline:2px solid var(--primary);outline-offset:2px}
 
+/* ---------- User details ---------- */
+.user-detail{display:flex;flex-direction:column}
+.ud-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:11px 0;border-bottom:1px solid var(--border);font-size:13.5px}
+.ud-row:last-child{border-bottom:none}
+.ud-row span{color:var(--muted)}
+.ud-row strong{font-weight:600;text-align:right;word-break:break-word;min-width:0}
+
 /* ---------- Sidebar backdrop ---------- */
 .sidebar-backdrop{position:fixed;inset:0;background:rgba(2,6,12,.5);z-index:69;display:none}
 .sidebar-backdrop.open{display:block}

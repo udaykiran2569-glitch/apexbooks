@@ -222,7 +222,7 @@ function openTradeModal(holdings, trade=null){
   H.openModal(`
     <h2>${isEdit?"Edit investment trade":"Record investment trade"}</h2>
     <div class="form-grid">
-      <div><label>Holding</label><select class="input" id="trHolding" ${isEdit?"disabled":""}>${holdings.map(h=>`<option value="${h.id}" ${trade?.investmentId===h.id?"selected":""}>${esc(h.symbol)} (${esc(h.assetType)}) - qty ${Number(h.quantity).toFixed(2)}</option>`).join("")}</select></div>
+      <div><label>Holding</label><select class="input" id="trHolding">${holdings.map(h=>`<option value="${h.id}" ${trade?.investmentId===h.id?"selected":""}>${esc(h.symbol)} (${esc(h.assetType)}) - qty ${Number(h.quantity).toFixed(2)}</option>`).join("")}</select></div>
       <div><label>Type</label><select class="input" id="trType">${TRADE_TYPES.map(x=>`<option ${type===x?"selected":""}>${x}</option>`).join("")}</select></div>
       <div><label>Date</label><input class="input" id="trDate" type="date" value="${trade?.date?String(trade.date).slice(0,10):new Date().toISOString().slice(0,10)}"></div>
       <div><label>Quantity</label><input class="input" id="trQty" type="number" step="0.0001" value="${trade?.quantity??""}"></div>
@@ -717,22 +717,4 @@ renderMTF = window.renderMTF;
 renderDayTrading = window.renderDayTrading;
 renderImport = window.renderImport;
 
-// ---------- Settings extension: audit log ----------
-const __origRenderSettings = renderSettings;
-renderSettings = async function(c){
-  await __origRenderSettings(c);
-  const card=document.createElement("div");
-  card.className="card"; card.style.marginTop="16px";
-  card.innerHTML=`<h3 class="section-title">Audit log</h3><div id="auditList" class="muted">Loading...</div>`;
-  c.appendChild(card);
-  try{
-    const d=await api("/api/audit?limit=100");
-    const box=document.getElementById("auditList");
-    if(!d.logs?.length){ box.textContent="No activity recorded yet."; return; }
-    box.classList.remove("muted");
-    box.innerHTML=`<div class="table-wrap"><table><thead><tr><th>When</th><th>Action</th><th>Record</th><th>Details</th></tr></thead><tbody>`+
-      d.logs.map(l=>`<tr><td>${esc((l.createdAt||"").replace("T"," ").slice(0,19))}</td><td><span class="badge">${esc(l.action)}</span></td><td>${esc(l.entity)}${l.entityId?" #"+l.entityId:""}</td><td>${esc(l.details||"")}</td></tr>`).join("")+
-      `</tbody></table></div>`;
-  }catch{ const b=document.getElementById("auditList"); if(b) b.textContent="Could not load audit log."; }
-};
 })();

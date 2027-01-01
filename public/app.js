@@ -20,7 +20,23 @@ function loadModules(user){
   }catch{}
   return out;
 }
-function saveModules(){ try{ localStorage.setItem(moduleStoreKey(state.user), JSON.stringify(state.modules)); }catch{} }
+function saveModules(){
+  try{ localStorage.setItem(moduleStoreKey(state.user), JSON.stringify(state.modules)); }catch{}
+  if(state.user){ try{ api("/api/prefs",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({modules:state.modules})}).catch(()=>{}); }catch{} }
+}
+// Load module switches saved on the server so the same login shows the same setup on every device
+async function syncModulesOnBoot(){
+  try{
+    const d = await api("/api/prefs");
+    const m = d?.prefs?.modules;
+    if(m && typeof m === "object"){
+      for(const def of MODULE_DEFS) state.modules[def.key] = m[def.key] !== false;
+      try{ localStorage.setItem(moduleStoreKey(state.user), JSON.stringify(state.modules)); }catch{}
+    } else {
+      api("/api/prefs",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({modules:state.modules})}).catch(()=>{});
+    }
+  }catch{}
+}
 function moduleOn(key){ return state.modules[key] !== false; }
 function moduleHiddenViews(){
   const hidden = new Set();
@@ -1086,53 +1102,63 @@ async function renderAI(c){
 
 // ---------- Settings ----------
 async function renderSettings(c){
+  c.innerHTML = `<div class="card"><h3 class="section-title">User details</h3><div class="muted">Loading...</div></div>`;
+  let d;
+  try{ d = await api("/api/profile"); }
+  catch(e){ c.innerHTML = `<div class="card">Could not load your details. Try again.</div>`; return; }
+  const u = d.user || {}, s = d.stats || {};
   c.innerHTML = `
   <div class="card">
-    <h3 class="section-title">Settings</h3>
-    <div class="grid cols-2">
-      <div>
-        <h4>Demo data</h4>
-        <button class="btn" id="loadDemo">Load sample demo records</button>
-        <button class="btn danger" id="clearDemo" style="margin-left:8px">Clear demo data</button>
-      </div>
-      <div>
-        <h4>Backup & restore</h4>
-        <button class="btn" id="exportData">Export all records (JSON)</button>
-        <input type="file" id="importFile" accept="application/json" hidden>
-        <button class="btn" id="importBtn" style="margin-left:8px">Import records</button>
-      </div>
-      <div>
-        <h4>Theme</h4>
-        <button class="btn" id="themeLight">Light</button>
-        <button class="btn" id="themeDark">Dark</button>
-      </div>
-      <div>
-        <h4>Danger zone</h4>
-        <button class="btn danger" id="deleteAccount">Delete my account</button>
-      </div>
+    <h3 class="section-title">User details</h3>
+    <div class="user-detail">
+      <div class="ud-row"><span>Name</span><strong id="udName">${esc(u.name||"")}</strong></div>
+      <div class="ud-row"><span>Email</span><strong>${esc(u.email||"")}</strong></div>
+      <div class="ud-row"><span>Member since</span><strong>${u.createdAt?fmtDate(String(u.createdAt).slice(0,10)):"-"}</strong></div>
+      <div class="ud-row"><span>Accounts</span><strong>${Number(s.accounts||0)}</strong></div>
+      <div class="ud-row"><span>Transactions</span><strong>${Number(s.transactions||0)}</strong></div>
+      <div class="ud-row"><span>Holdings</span><strong>${Number(s.holdings||0)}</strong></div>
+      <div class="ud-row"><span>Investment trades</span><strong>${Number(s.trades||0)}</strong></div>
     </div>
+  </div>
+  <div class="card" style="margin-top:16px">
+    <h3 class="section-title">Change name</h3>
+    <div class="flex">
+      <input class="input" id="udNameInput" value="${esc(u.name||"")}" style="max-width:280px" placeholder="Your name">
+      <button class="btn primary" id="udNameSave">Save name</button>
+    </div>
+  </div>
+  <div class="card" style="margin-top:16px">
+    <h3 class="section-title">Change password</h3>
+    <div class="form-grid">
+      <div><label>Current password</label><input class="input" id="pwCur" type="password" autocomplete="current-password"></div>
+      <div><label>New password</label><input class="input" id="pwNew" type="password" autocomplete="new-password"></div>
+      <div><label>Confirm new password</label><input class="input" id="pwNew2" type="password" autocomplete="new-password"></div>
+    </div>
+    <div class="muted" style="margin-top:8px;font-size:12px">Use at least 8 characters. Other devices are logged out after the change.</div>
+    <div style="margin-top:12px"><button class="btn primary" id="pwSave">Change password</button></div>
   </div>`;
-  document.getElementById("loadDemo").addEventListener("click", async ()=>{ await api("/api/demo/load",{method:"POST"}); toast("Demo data loaded"); });
-  document.getElementById("clearDemo").addEventListener("click", async ()=>{ if(!confirm("Clear demo data?")) return; await api("/api/demo/clear",{method:"POST"}); toast("Demo data cleared"); });
-  document.getElementById("exportData").addEventListener("click", async ()=>{
-    const d=await api("/api/export");
-    const blob=new Blob([JSON.stringify(d,null,2)],{type:"application/json"});
-    const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download="apexbooks-backup.json"; a.click();
+  document.getElementById("udNameSave").addEventListener("click", async ()=>{
+    const name=document.getElementById("udNameInput").value.trim();
+    if(!name){ toast("Enter your name"); return; }
+    try{
+      await api("/api/profile",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({name})});
+      if(state.user) state.user.name=name;
+      const ud=document.getElementById("udName"); if(ud) ud.textContent=name;
+      const sideName=document.querySelector(".user-name"); if(sideName) sideName.textContent=name;
+      const av=document.querySelector(".avatar"); if(av) av.textContent=initialsOf(name);
+      toast("Name saved");
+    }catch(e){ toast(e.data?.error||"Failed"); }
   });
-  document.getElementById("importBtn").addEventListener("click",()=>document.getElementById("importFile").click());
-  document.getElementById("importFile").addEventListener("change", async (e)=>{
-    const file=e.target.files[0]; if(!file) return;
-    if(!confirm("Import will replace all current data. Continue?")) return;
-    const text=await file.text();
-    await api("/api/import",{method:"POST",headers:{"Content-Type":"application/json"},body:text});
-    toast("Imported"); renderView(state.view);
-  });
-  document.getElementById("themeLight").addEventListener("click",()=>setTheme("light"));
-  document.getElementById("themeDark").addEventListener("click",()=>setTheme("dark"));
-  document.getElementById("deleteAccount").addEventListener("click", async ()=>{
-    if(!confirm("Delete account and all data permanently?")) return;
-    await api("/api/account",{method:"DELETE"});
-    state.user=null; renderAuth("login");
+  document.getElementById("pwSave").addEventListener("click", async ()=>{
+    const cur=document.getElementById("pwCur").value, nw=document.getElementById("pwNew").value, nw2=document.getElementById("pwNew2").value;
+    if(!cur || !nw){ toast("Fill all password fields"); return; }
+    if(nw!==nw2){ toast("New passwords do not match"); return; }
+    if(nw.length<8){ toast("Use at least 8 characters"); return; }
+    try{
+      await api("/api/profile/password",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({currentPassword:cur,newPassword:nw})});
+      document.getElementById("pwCur").value=""; document.getElementById("pwNew").value=""; document.getElementById("pwNew2").value="";
+      toast("Password changed");
+    }catch(e){ toast(e.data?.error||"Failed"); }
   });
 }
 
@@ -1144,6 +1170,7 @@ async function bootApp(){
   try { const d=await api("/api/me"); state.user=d.user; } catch { state.user=null; }
   if(!state.user){ renderAuth("login"); return; }
   state.modules = loadModules(state.user);
+  await syncModulesOnBoot();
   state.accounts = await api("/api/accounts").then(d=>d.accounts).catch(()=>[]);
   state.categories = await api("/api/categories").then(d=>d.categories).catch(()=>[]);
   renderShell();

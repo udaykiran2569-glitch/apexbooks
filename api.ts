@@ -4,7 +4,7 @@ import { unlinkSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   json, badRequest, unauthorized, notFound, uid, toIsoDate, getSessionUser,
-  createSession, sessionCookie, clearSessionCookie,
+  createSession, sessionCookie, clearSessionCookie, parseCookies,
 } from "./utils";
 import {
   seedCategories, accountBalance, allAccountBalances, transactionTotals, monthRange,
@@ -159,6 +159,71 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
   // All below require auth
   const userId = auth(req);
   if (!userId) return unauthorized();
+
+  // User profile (details shown on the Settings page)
+  if (path === "/api/profile" && method === "GET") {
+    const u = db.query("SELECT id, name, email, createdAt FROM users WHERE id=?").get(userId) as any;
+    if (!u) return unauthorized();
+    const count = (sql: string) => Number((db.query(sql).get(userId) as any)?.n || 0);
+    return json({
+      user: { id: u.id, name: u.name, email: u.email, createdAt: u.createdAt },
+      stats: {
+        accounts: count("SELECT COUNT(*) as n FROM accounts WHERE userId=?"),
+        transactions: count("SELECT COUNT(*) as n FROM transactions WHERE userId=?"),
+        holdings: count("SELECT COUNT(*) as n FROM investments WHERE userId=?"),
+        trades: count("SELECT COUNT(*) as n FROM investment_trades WHERE userId=?"),
+      },
+    });
+  }
+  if (path === "/api/profile" && method === "PUT") {
+    const b = await readJson(req);
+    const name = String(b?.name || "").trim().slice(0, 100);
+    if (!name) return badRequest("Enter your name");
+    db.query("UPDATE users SET name=? WHERE id=?").run(name, userId);
+    logAudit(userId, "UPDATE", "user", userId, "Name updated");
+    return json({ ok: true, user: { ...(getSessionUser(req) || {}), name } });
+  }
+  if (path === "/api/profile/password" && method === "POST") {
+    if (!rateLimit(`pw:${ip}`, 10, 15 * 60 * 1000)) return badRequest("Too many attempts. Try again later.", 429);
+    const b = await readJson(req);
+    const cur = String(b?.currentPassword || "");
+    const next = String(b?.newPassword || "");
+    if (next.length < 8) return badRequest("New password must be at least 8 characters");
+    if (next.length > 200) return badRequest("Password is too long");
+    const row = db.query("SELECT passwordHash FROM users WHERE id=?").get(userId) as any;
+    if (!row) return unauthorized();
+    const ok = await Bun.password.verify(cur, row.passwordHash);
+    if (!ok) return badRequest("Current password is wrong");
+    const hash = await Bun.password.hash(next, { algorithm: "argon2id" });
+    db.query("UPDATE users SET passwordHash=? WHERE id=?").run(hash, userId);
+    const sid = parseCookies(req).session;
+    if (sid) db.query("DELETE FROM sessions WHERE userId=? AND id<>?").run(userId, sid);
+    logAudit(userId, "PASSWORD_CHANGE", "user", userId, "Password changed");
+    return json({ ok: true });
+  }
+
+  // Synced preferences (module switches) so the same login shows the same setup on every device
+  if (path === "/api/prefs" && method === "GET") {
+    const row = db.query("SELECT data FROM user_prefs WHERE userId=?").get(userId) as any;
+    let prefs: any = {};
+    try { prefs = JSON.parse(row?.data || "{}") || {}; } catch { prefs = {}; }
+    return json({ prefs });
+  }
+  if (path === "/api/prefs" && method === "PUT") {
+    const b = await readJson(req);
+    if (!b || typeof b !== "object") return badRequest("Invalid settings");
+    const row = db.query("SELECT data FROM user_prefs WHERE userId=?").get(userId) as any;
+    let cur: any = {};
+    try { cur = JSON.parse(row?.data || "{}") || {}; } catch { cur = {}; }
+    const next = { ...cur };
+    if (b.modules && typeof b.modules === "object" && !Array.isArray(b.modules)) {
+      const mods: Record<string, boolean> = {};
+      for (const [k, v] of Object.entries(b.modules)) if (/^[a-z]{1,30}$/.test(k)) mods[k] = v !== false;
+      next.modules = mods;
+    }
+    db.query("INSERT INTO user_prefs (userId,data,updatedAt) VALUES (?,?,datetime('now')) ON CONFLICT(userId) DO UPDATE SET data=excluded.data, updatedAt=datetime('now')").run(userId, JSON.stringify(next));
+    return json({ ok: true, prefs: next });
+  }
 
   // New modules: investments, MTF, day trading, smart import, targets, audit, analytics
   const modRes = await handleModules(req, url, userId, method);

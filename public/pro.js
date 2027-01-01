@@ -1044,7 +1044,7 @@ renderSettings = async function(c){
           <label class="switch" title="${esc(m.label)}"><input type="checkbox" data-module="${m.key}" ${window.isModuleOn(m.key)?"checked":""}><span class="switch-track"></span></label>
         </div>`).join("")}
     </div>`;
-  if(c.lastElementChild) c.insertBefore(card, c.lastElementChild); else c.appendChild(card);
+  c.appendChild(card);
   card.querySelectorAll("input[data-module]").forEach(inp=>inp.addEventListener("change",()=>{
     window.setModule(inp.dataset.module, inp.checked);
     const def = mods.find(m=>m.key===inp.dataset.module);

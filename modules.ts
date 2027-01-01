@@ -553,10 +553,12 @@ export async function handleModules(req: Request, url: URL, userId: number, meth
     const id = Number(invTradeMatch[1]);
     const row = db.query("SELECT * FROM investment_trades WHERE id=? AND userId=?").get(id, userId) as any;
     if (!row) return notFound();
-    const inv = db.query("SELECT * FROM investments WHERE id=? AND userId=?").get(row.investmentId, userId) as any;
-    if (!inv) return badRequest("Holding not found");
     const b = await readJson(req);
     if (!b) return badRequest("Invalid request");
+    // A trade can be moved to another holding when it was saved under the wrong one.
+    const targetInvId = b.investmentId != null && Number(b.investmentId) > 0 ? Number(b.investmentId) : row.investmentId;
+    const inv = db.query("SELECT * FROM investments WHERE id=? AND userId=?").get(targetInvId, userId) as any;
+    if (!inv) return badRequest("Holding not found");
     const txnType = String(b.txnType || row.txnType);
     if (!TRADE_TYPES.includes(txnType)) return badRequest("Invalid transaction type");
     const date = toIsoDate(String(b.date || row.date));

@@ -105,10 +105,14 @@ renderDashboard = window.renderDashboard;
 const ASSET_TYPES=["Stock","Mutual fund","ETF","Gold","Silver","InvIT","Bond","Other"];
 const TRADE_TYPES=["Buy","Sell","SIP","Dividend","Bonus","Split"];
 
+function invAccountOptions(accounts, selectedId){
+  return `<option value="">— No account —</option>` + (accounts||[]).map(a=>`<option value="${a.id}" ${Number(selectedId)===Number(a.id)?"selected":""}>${esc(a.name)}</option>`).join("");
+}
+
 async function renderInvestments(c){
   destroyCharts();
-  const d = await api("/api/investments");
-  const holdings = d.holdings||[], trades = d.trades||[];
+  const [d, accD] = await Promise.all([api("/api/investments"), api("/api/accounts").catch(()=>({accounts:[]}))]);
+  const holdings = d.holdings||[], trades = d.trades||[], accounts = accD.accounts||[];
   c.innerHTML = `
   <div class="grid cols-4">
     ${H.kpi("Portfolio value", money(d.value))}
@@ -122,7 +126,7 @@ async function renderInvestments(c){
         <h3 class="section-title" style="margin:0">Holdings</h3>
         <div class="flex"><button class="btn primary" id="invAdd">+ Add holding</button><button class="btn" id="invTrade">Record trade</button></div>
       </div>
-      <div class="table-wrap"><table><thead><tr><th>Asset</th><th>Symbol</th><th class="right">Qty</th><th class="right">Avg price</th><th class="right">Current price</th><th class="right">Value</th><th class="right">Unrealised P/L</th><th></th></tr></thead><tbody>
+      <div class="table-wrap"><table class="inv-table"><thead><tr><th>Asset</th><th>Symbol</th><th class="right">Qty</th><th class="right">Avg price</th><th class="right">Current price</th><th class="right">Value</th><th class="right">Unrealised P/L</th><th></th></tr></thead><tbody>
       ${holdings.length?holdings.map(h=>`<tr>
         <td>${esc(h.assetType)}</td>
         <td><strong>${esc(h.symbol)}</strong>${h.name?`<div class="muted" style="font-size:12px">${esc(h.name)}</div>`:""}</td>
@@ -138,7 +142,7 @@ async function renderInvestments(c){
     </div>
     <div class="card">
       <h3 class="section-title">Recent trades</h3>
-      <div class="table-wrap"><table><thead><tr><th>Date</th><th>Type</th><th>Symbol</th><th class="right">Qty</th><th class="right">Price</th><th class="right">Amount</th><th class="right">Realised P/L</th><th></th></tr></thead><tbody>
+      <div class="table-wrap"><table class="inv-table"><thead><tr><th>Date</th><th>Type</th><th>Symbol</th><th class="right">Qty</th><th class="right">Price</th><th class="right">Amount</th><th class="right">Realised P/L</th><th>Account</th><th></th></tr></thead><tbody>
       ${trades.length?trades.map(t=>`<tr>
         <td>${fmtDate(t.date)}</td>
         <td><span class="badge ${t.txnType==="Buy"||t.txnType==="SIP"?"expense":t.txnType==="Sell"?"income":""}">${esc(t.txnType)}</span></td>
@@ -147,8 +151,9 @@ async function renderInvestments(c){
         <td class="right">${money(t.price)}</td>
         <td class="right">${money(t.amount)}</td>
         <td class="right" style="color:${H.plClass(t.realizedPl)}">${t.txnType==="Sell"?money(t.realizedPl):"-"}</td>
+        <td>${t.accountName?esc(t.accountName):'<span class="muted">—</span>'}</td>
         <td><button class="btn ghost" data-edit-trade="${t.id}">Edit</button><button class="btn ghost" data-del-trade="${t.id}">Del</button></td>
-      </tr>`).join(""):`<tr><td colspan="8"><div class="empty">No trades yet</div></td></tr>`}
+      </tr>`).join(""):`<tr><td colspan="9"><div class="empty">No trades yet</div></td></tr>`}
       </tbody></table></div>
     </div>
   </div>`;
@@ -156,16 +161,19 @@ async function renderInvestments(c){
     const alloc=d.allocation||[];
     charts.invAlloc=new Chart(document.getElementById("invAlloc"),{type:"doughnut",data:{labels:alloc.map(x=>x.assetType),datasets:[{data:alloc.map(x=>x.total)}]},options:{responsive:true,maintainAspectRatio:false}});
   }
-  document.getElementById("invAdd").addEventListener("click",()=>openInvModal());
-  document.getElementById("invTrade").addEventListener("click",()=>openTradeModal(holdings));
-  document.querySelectorAll("[data-edit-inv]").forEach(b=>b.addEventListener("click",()=>openInvModal(holdings.find(h=>h.id===Number(b.dataset.editInv)))));
+  document.getElementById("invAdd").addEventListener("click",()=>openInvModal(null, accounts));
+  document.getElementById("invTrade").addEventListener("click",()=>openTradeModal(holdings, null, accounts));
+  document.querySelectorAll("[data-edit-inv]").forEach(b=>b.addEventListener("click",()=>{
+    const h = holdings.find(x=>x.id===Number(b.dataset.editInv));
+    if(h) openInvModal(h, accounts, trades);
+  }));
   document.querySelectorAll("[data-del-inv]").forEach(b=>b.addEventListener("click",async ()=>{
     if(!confirm("Delete this holding and all its trades?")) return;
     try{ await api("/api/investments/"+b.dataset.delInv,{method:"DELETE"}); toast("Deleted"); renderInvestments(c); }catch(e){ toast(e.data?.error||"Failed"); }
   }));
   document.querySelectorAll("[data-edit-trade]").forEach(b=>b.addEventListener("click",()=>{
     const t=trades.find(x=>x.id===Number(b.dataset.editTrade));
-    if(t) openTradeModal(holdings,t);
+    if(t) openTradeModal(holdings,t,accounts);
   }));
   document.querySelectorAll("[data-del-trade]").forEach(b=>b.addEventListener("click",async ()=>{
     if(!confirm("Delete this trade? The holding will be recalculated.")) return;
@@ -173,22 +181,25 @@ async function renderInvestments(c){
   }));
 }
 
-function openInvModal(h=null){
+function openInvModal(h=null, accounts=[], trades=[]){
   const isEdit=!!h;
+  const openTrade = isEdit ? (trades||[]).filter(t=>t.investmentId===h.id && (t.txnType==="Buy"||t.txnType==="SIP")).sort((a,b)=>String(a.date).localeCompare(String(b.date)) || a.id-b.id)[0] : null;
+  const today = new Date().toISOString().slice(0,10);
   H.openModal(`
     <h2>${isEdit?"Edit holding":"Add holding"}</h2>
     <div class="form-grid">
       <div><label>Asset type</label><select class="input" id="iType">${ASSET_TYPES.map(x=>`<option ${h?.assetType===x?"selected":""}>${x}</option>`).join("")}</select></div>
       <div><label>Symbol / short name</label><input class="input" id="iSymbol" value="${esc(h?.symbol||"")}"></div>
       <div><label>Full name</label><input class="input" id="iName" value="${esc(h?.name||"")}"></div>
-      ${isEdit?`<div><label>Current price (₹)</label><input class="input" id="iCur" type="number" step="0.01" value="${h.currentPrice}"></div>`:`
-      <div><label>Purchase date</label><input class="input" id="iDate" type="date" value="${new Date().toISOString().slice(0,10)}"></div>
-      <div><label>Quantity</label><input class="input" id="iQty" type="number" step="0.0001"></div>
-      <div><label>Average purchase price (₹)</label><input class="input" id="iAvg" type="number" step="0.01"></div>
-      <div><label>Current price (₹)</label><input class="input" id="iCur" type="number" step="0.01"></div>
-      <div><label>Charges (₹)</label><input class="input" id="iCharges" type="number" step="0.01" value="0"></div>`}
+      <div><label>Purchase date</label><input class="input" id="iDate" type="date" value="${openTrade?.date?String(openTrade.date).slice(0,10):today}"></div>
+      <div><label>Quantity</label><input class="input" id="iQty" type="number" step="0.0001" value="${isEdit?Number(openTrade?.quantity ?? h.quantity):""}"></div>
+      <div><label>Average purchase price (₹)</label><input class="input" id="iAvg" type="number" step="0.01" value="${isEdit?Number(openTrade?.price ?? h.avgPrice):""}"></div>
+      <div><label>Current price (₹)</label><input class="input" id="iCur" type="number" step="0.01" value="${isEdit?h.currentPrice:""}"></div>
+      ${isEdit?"":`<div><label>Charges (₹)</label><input class="input" id="iCharges" type="number" step="0.01" value="0"></div>`}
+      <div><label>${isEdit?"Account for first buy (optional)":"Pay from account (optional)"}</label><select class="input" id="iAccount">${invAccountOptions(accounts, openTrade?.accountId)}</select></div>
       <div style="grid-column:1/-1"><label>Notes</label><input class="input" id="iNotes" value="${esc(h?.notes||"")}"></div>
     </div>
+    <div class="muted" style="margin-top:8px;font-size:12px">${isEdit?"Quantity, average price and date change the first Buy trade of this holding.":"If you pick an account, the buy amount is recorded as an expense in it."}</div>
     <div style="margin-top:14px;display:flex;gap:8px">
       <button class="btn primary" id="iSave">Save</button>
       <button class="btn" id="iCancel">Cancel</button>
@@ -197,15 +208,19 @@ function openInvModal(h=null){
   document.getElementById("iSave").addEventListener("click",async ()=>{
     try{
       if(isEdit){
-        await api("/api/investments/"+h.id,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+        const payload={
           assetType:document.getElementById("iType").value, symbol:document.getElementById("iSymbol").value, name:document.getElementById("iName").value,
-          currentPrice:Number(document.getElementById("iCur").value), notes:document.getElementById("iNotes").value
-        })});
+          currentPrice:Number(document.getElementById("iCur").value), notes:document.getElementById("iNotes").value,
+          quantity:Number(document.getElementById("iQty").value||0), avgPrice:Number(document.getElementById("iAvg").value||0), date:document.getElementById("iDate").value,
+          accountId:Number(document.getElementById("iAccount").value||0) || null
+        };
+        await api("/api/investments/"+h.id,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
       } else {
         const payload={
           assetType:document.getElementById("iType").value, symbol:document.getElementById("iSymbol").value, name:document.getElementById("iName").value,
           date:document.getElementById("iDate").value, quantity:Number(document.getElementById("iQty").value||0), avgPrice:Number(document.getElementById("iAvg").value||0),
-          currentPrice:Number(document.getElementById("iCur").value||0), charges:Number(document.getElementById("iCharges").value||0), notes:document.getElementById("iNotes").value
+          currentPrice:Number(document.getElementById("iCur").value||0), charges:Number(document.getElementById("iCharges").value||0), notes:document.getElementById("iNotes").value,
+          accountId:Number(document.getElementById("iAccount").value||0) || null
         };
         if(!payload.symbol){ toast("Enter symbol"); return; }
         await api("/api/investments",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
@@ -215,7 +230,7 @@ function openInvModal(h=null){
   });
 }
 
-function openTradeModal(holdings, trade=null){
+function openTradeModal(holdings, trade=null, accounts=[]){
   if(!holdings.length){ toast("Add a holding first"); return; }
   const isEdit=!!trade;
   const type=trade?.txnType||"Buy";
@@ -228,11 +243,12 @@ function openTradeModal(holdings, trade=null){
       <div><label>Quantity</label><input class="input" id="trQty" type="number" step="0.0001" value="${trade?.quantity??""}"></div>
       <div><label>Price (₹)</label><input class="input" id="trPrice" type="number" step="0.01" value="${trade?.price??""}"></div>
       <div><label>Charges (₹)</label><input class="input" id="trCharges" type="number" step="0.01" value="${trade?.charges??0}"></div>
+      <div><label>Account (optional)</label><select class="input" id="trAccount">${invAccountOptions(accounts, trade?.accountId)}</select></div>
       <div id="trAmountWrap" style="display:none"><label>Dividend amount (₹)</label><input class="input" id="trAmount" type="number" step="0.01" value="${trade?.amount??""}"></div>
       <div id="trRatioWrap" style="display:none"><label>Split ratio (new units per old unit)</label><input class="input" id="trRatio" type="number" step="0.0001" placeholder="e.g. 2 for 1:2 split" value="${trade?.ratio??""}"></div>
       <div style="grid-column:1/-1"><label>Notes</label><input class="input" id="trNotes" value="${esc(trade?.notes||"")}"></div>
     </div>
-    <div class="muted" style="margin-top:8px;font-size:12px">Sell uses average purchase price to calculate realised profit or loss. Bonus and split do not add cost.</div>
+    <div class="muted" style="margin-top:8px;font-size:12px">Sell uses average purchase price to calculate realised profit or loss. Bonus and split do not add cost. If you pick an account, Buy and SIP are recorded as an expense in it, and Sell and Dividend as income.</div>
     <div style="margin-top:14px;display:flex;gap:8px">
       <button class="btn primary" id="trSave">${isEdit?"Save changes":"Save trade"}</button>
       <button class="btn" id="trCancel">Cancel</button>
@@ -254,6 +270,7 @@ function openTradeModal(holdings, trade=null){
       charges:Number(document.getElementById("trCharges").value||0),
       amount:typeSel.value==="Dividend"?Number(document.getElementById("trAmount").value||0):undefined,
       ratio:typeSel.value==="Split"?Number(document.getElementById("trRatio").value||0):undefined,
+      accountId:Number(document.getElementById("trAccount").value||0) || null,
       notes:document.getElementById("trNotes").value
     };
     try{

@@ -278,6 +278,8 @@ export function migrate() {
   ensureColumn("day_trades", "strategy", "TEXT");
   ensureColumn("day_trades", "contractNote", "TEXT");
   ensureColumn("reminders", "kind", "TEXT NOT NULL DEFAULT 'Bill'");
+  ensureColumn("investment_trades", "accountId", "INTEGER");
+  ensureColumn("investment_trades", "transactionId", "INTEGER");
 }
 
 function ensureColumn(table: string, col: string, ddl: string) {

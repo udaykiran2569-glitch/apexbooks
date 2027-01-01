@@ -62,6 +62,62 @@ export function suggestCategory(text: string, kind: "income" | "expense" = "expe
 const ASSET_TYPES = ["Stock", "Mutual fund", "ETF", "Gold", "Silver", "InvIT", "Bond", "Fixed deposit", "Other"];
 const TRADE_TYPES = ["Buy", "Sell", "SIP", "Dividend", "Bonus", "Split"];
 
+// Find or create a category used by investment transactions
+function invCategory(userId: number, name: string, kind: string): number | null {
+  const row = db.query("SELECT id FROM categories WHERE userId=? AND name=?").get(userId, name) as any;
+  if (row) return row.id;
+  try {
+    const ins = db.query("INSERT INTO categories (userId,name,kind,isDemo) VALUES (?,?,?,0)").run(userId, name, kind);
+    return Number(ins.lastInsertRowid);
+  } catch { return null; }
+}
+
+// Keep the linked transaction (money in / money out of the selected account) in step with a trade
+export function syncTradeTransaction(tradeId: number) {
+  try {
+    const t = db.query("SELECT * FROM investment_trades WHERE id=?").get(tradeId) as any;
+    if (!t) return;
+    const inv = db.query("SELECT * FROM investments WHERE id=?").get(t.investmentId) as any;
+    if (!inv) return;
+    const oldTxId = t.transactionId ? Number(t.transactionId) : null;
+    const acc = t.accountId ? db.query("SELECT id FROM accounts WHERE id=? AND userId=?").get(t.accountId, t.userId) as any : null;
+    const q = Number(t.quantity || 0), p = Number(t.price || 0), ch = Number(t.charges || 0);
+    let txType = "", amount = 0, categoryName = "", categoryKind = "";
+    if (acc) {
+      if (t.txnType === "Buy" || t.txnType === "SIP") { txType = "Expense"; amount = q * p + ch; categoryName = "Investments"; categoryKind = "expense"; }
+      else if (t.txnType === "Sell") { txType = "Income"; amount = q * p - ch; categoryName = "Investments"; categoryKind = "income"; }
+      else if (t.txnType === "Dividend") { txType = "Income"; amount = Number(t.amount || 0) - ch; categoryName = "Dividends"; categoryKind = "income"; }
+    }
+    if (!acc || amount <= 0) {
+      if (oldTxId) db.query("DELETE FROM transactions WHERE id=? AND userId=?").run(oldTxId, t.userId);
+      if (oldTxId) db.query("UPDATE investment_trades SET transactionId=NULL WHERE id=?").run(tradeId);
+      return;
+    }
+    const categoryId = invCategory(t.userId, categoryName, categoryKind);
+    const qtyText = q % 1 === 0 ? String(q) : String(Number(q.toFixed(4)));
+    const desc = `${t.txnType} ${inv.symbol} ${qtyText} @ ${p}` + (ch ? ` (charges ${ch})` : "");
+    if (oldTxId) {
+      const exists = db.query("SELECT id FROM transactions WHERE id=? AND userId=?").get(oldTxId, t.userId) as any;
+      if (exists) {
+        db.query(
+          `UPDATE transactions SET date=?,type=?,amount=?,categoryId=?,paymentMethod=?,accountId=?,toAccountId=NULL,merchant=?,description=?,isDemo=0,updatedAt=datetime('now') WHERE id=? AND userId=?`
+        ).run(t.date, txType, amount, categoryId, "Bank transfer", t.accountId, inv.symbol, desc, oldTxId, t.userId);
+        return;
+      }
+    }
+    const ins = db.query(
+      `INSERT INTO transactions (userId,date,type,amount,categoryId,paymentMethod,accountId,merchant,description,isDemo) VALUES (?,?,?,?,?,?,?,?,?,0)`
+    ).run(t.userId, t.date, txType, amount, categoryId, "Bank transfer", t.accountId, inv.symbol, desc);
+    db.query("UPDATE investment_trades SET transactionId=? WHERE id=?").run(Number(ins.lastInsertRowid), tradeId);
+  } catch {}
+}
+
+function removeTradeTransaction(trade: any) {
+  if (trade?.transactionId) {
+    db.query("DELETE FROM transactions WHERE id=? AND userId=?").run(trade.transactionId, trade.userId);
+  }
+}
+
 function rebuildHolding(invId: number) {
   const inv = db.query("SELECT * FROM investments WHERE id=?").get(invId) as any;
   if (!inv) return;
@@ -455,7 +511,8 @@ export async function handleModules(req: Request, url: URL, userId: number, meth
   if (path === "/api/investments" && method === "GET") {
     const s = investmentSummary(userId);
     const trades = db.query(
-      `SELECT t.*, i.symbol, i.name, i.assetType FROM investment_trades t JOIN investments i ON i.id=t.investmentId
+      `SELECT t.*, i.symbol, i.name, i.assetType, a.name as accountName FROM investment_trades t JOIN investments i ON i.id=t.investmentId
+       LEFT JOIN accounts a ON a.id=t.accountId
        WHERE t.userId=? ORDER BY t.date DESC, t.id DESC LIMIT 300`
     ).all(userId);
     return json({ ...s, trades });
@@ -469,6 +526,8 @@ export async function handleModules(req: Request, url: URL, userId: number, meth
     const cur = Number(b.currentPrice || avg);
     if (qty < 0 || avg < 0 || cur < 0) return badRequest("Values must be positive");
     const date = toIsoDate(String(b.date || new Date().toISOString().slice(0, 10))) || new Date().toISOString().slice(0, 10);
+    const accId = b.accountId ? Number(b.accountId) : null;
+    if (accId && !db.query("SELECT id FROM accounts WHERE id=? AND userId=?").get(accId, userId)) return badRequest("Invalid account");
     const dup = db.query("SELECT id FROM investments WHERE userId=? AND lower(symbol)=lower(?) AND assetType=?").get(userId, String(b.symbol).trim(), assetType) as any;
     if (dup) return json({ duplicate: true, existingId: dup.id, error: "A holding with this symbol already exists" }, 409);
     const ins = db.query("INSERT INTO investments (userId,assetType,symbol,name,quantity,avgPrice,currentPrice,notes) VALUES (?,?,?,?,?,?,?,?)").run(
@@ -476,10 +535,11 @@ export async function handleModules(req: Request, url: URL, userId: number, meth
     );
     const id = Number(ins.lastInsertRowid);
     if (qty > 0) {
-      db.query("INSERT INTO investment_trades (userId,investmentId,date,txnType,quantity,price,amount,charges,notes) VALUES (?,?,?,?,?,?,?,?,?)").run(
-        userId, id, date, "Buy", qty, avg, qty * avg, Number(b.charges || 0), b.notes ? String(b.notes) : null
+      const trIns = db.query("INSERT INTO investment_trades (userId,investmentId,date,txnType,quantity,price,amount,charges,notes,accountId) VALUES (?,?,?,?,?,?,?,?,?,?)").run(
+        userId, id, date, "Buy", qty, avg, qty * avg, Number(b.charges || 0), b.notes ? String(b.notes) : null, accId
       );
       rebuildHolding(id);
+      syncTradeTransaction(Number(trIns.lastInsertRowid));
     }
     logAudit(userId, "CREATE", "investment", id, `${assetType} ${b.symbol} qty=${qty} avg=${avg}`);
     return json({ investment: { id } });
@@ -498,10 +558,48 @@ export async function handleModules(req: Request, url: URL, userId: number, meth
         assetType, b.symbol ? String(b.symbol).trim() : row.symbol, b.name !== undefined ? (b.name ? String(b.name) : null) : row.name,
         cur, b.notes !== undefined ? (b.notes ? String(b.notes) : null) : row.notes, id, userId
       );
+      // Holding quantity, average price and purchase date change the first Buy trade
+      const wantsQty = b.quantity != null && b.quantity !== "";
+      const wantsAvg = b.avgPrice != null && b.avgPrice !== "";
+      const wantsDate = b.date != null && b.date !== "";
+      if (wantsQty || wantsAvg || wantsDate) {
+        const qtyV = Number(b.quantity), avgV = Number(b.avgPrice);
+        if (wantsQty && (isNaN(qtyV) || qtyV < 0)) return badRequest("Quantity must be 0 or more");
+        if (wantsAvg && (isNaN(avgV) || avgV < 0)) return badRequest("Price must be 0 or more");
+        const first = db.query("SELECT * FROM investment_trades WHERE investmentId=? AND userId=? AND txnType IN ('Buy','SIP') ORDER BY date ASC, id ASC LIMIT 1").get(id, userId) as any;
+        if (first) {
+          const nq = wantsQty ? qtyV : Number(first.quantity || 0);
+          const np = wantsAvg ? avgV : Number(first.price || 0);
+          const nd = wantsDate ? (toIsoDate(String(b.date)) || first.date) : first.date;
+          db.query("UPDATE investment_trades SET quantity=?, price=?, amount=?, date=? WHERE id=? AND userId=?").run(nq, np, nq * np, nd, first.id, userId);
+          rebuildHolding(id);
+          syncTradeTransaction(first.id);
+        } else if (wantsQty && qtyV > 0) {
+          const np = wantsAvg ? avgV : (cur > 0 ? cur : Number(row.avgPrice || 0));
+          const nd = wantsDate ? (toIsoDate(String(b.date)) || new Date().toISOString().slice(0, 10)) : new Date().toISOString().slice(0, 10);
+          const trIns = db.query("INSERT INTO investment_trades (userId,investmentId,date,txnType,quantity,price,amount,charges,notes) VALUES (?,?,?,?,?,?,?,?,?)").run(
+            userId, id, nd, "Buy", qtyV, np, qtyV * np, 0, "Added from holding edit"
+          );
+          rebuildHolding(id);
+          syncTradeTransaction(Number(trIns.lastInsertRowid));
+        }
+      }
+      // Account chosen in the holding edit applies to the first Buy trade
+      if (b.accountId !== undefined) {
+        const firstBuy = db.query("SELECT * FROM investment_trades WHERE investmentId=? AND userId=? AND txnType IN ('Buy','SIP') ORDER BY date ASC, id ASC LIMIT 1").get(id, userId) as any;
+        const accId = b.accountId ? Number(b.accountId) : null;
+        if (accId && !db.query("SELECT id FROM accounts WHERE id=? AND userId=?").get(accId, userId)) return badRequest("Invalid account");
+        if (firstBuy) {
+          db.query("UPDATE investment_trades SET accountId=? WHERE id=? AND userId=?").run(accId, firstBuy.id, userId);
+          syncTradeTransaction(firstBuy.id);
+        }
+      }
       logAudit(userId, "UPDATE", "investment", id, `price=${cur}`);
       return json({ ok: true });
     }
     if (method === "DELETE") {
+      const tradeRows = db.query("SELECT id, userId, transactionId FROM investment_trades WHERE investmentId=? AND userId=?").all(id, userId) as any[];
+      for (const t of tradeRows) removeTradeTransaction(t);
       db.query("DELETE FROM investments WHERE id=? AND userId=?").run(id, userId);
       logAudit(userId, "DELETE", "investment", id, `${row.symbol}`);
       return json({ ok: true });
@@ -530,11 +628,14 @@ export async function handleModules(req: Request, url: URL, userId: number, meth
     const dup = db.query(
       "SELECT id FROM investment_trades WHERE userId=? AND investmentId=? AND date=? AND txnType=? AND quantity=? AND price=? AND amount=? LIMIT 1"
     ).get(userId, inv.id, date, txnType, qty, price, amount) as any;
+    const accId = b.accountId ? Number(b.accountId) : null;
+    if (accId && !db.query("SELECT id FROM accounts WHERE id=? AND userId=?").get(accId, userId)) return badRequest("Invalid account");
     if (dup && !b.force) return json({ duplicate: true, existingId: dup.id, error: "Possible duplicate trade" }, 409);
     const ins = db.query(
-      "INSERT INTO investment_trades (userId,investmentId,date,txnType,quantity,price,amount,charges,ratio,notes) VALUES (?,?,?,?,?,?,?,?,?,?)"
-    ).run(userId, inv.id, date, txnType, qty, price, amount, charges, b.ratio != null ? Number(b.ratio) : null, b.notes ? String(b.notes) : null);
+      "INSERT INTO investment_trades (userId,investmentId,date,txnType,quantity,price,amount,charges,ratio,notes,accountId) VALUES (?,?,?,?,?,?,?,?,?,?,?)"
+    ).run(userId, inv.id, date, txnType, qty, price, amount, charges, b.ratio != null ? Number(b.ratio) : null, b.notes ? String(b.notes) : null, accId);
     rebuildHolding(inv.id);
+    syncTradeTransaction(Number(ins.lastInsertRowid));
     logAudit(userId, "CREATE", "investment_trade", Number(ins.lastInsertRowid), `${txnType} ${inv.symbol} qty=${qty} price=${price}`);
     const after = db.query("SELECT quantity, avgPrice FROM investments WHERE id=?").get(inv.id) as any;
     return json({ trade: { id: Number(ins.lastInsertRowid) }, holding: after });
@@ -544,6 +645,7 @@ export async function handleModules(req: Request, url: URL, userId: number, meth
     const id = Number(invTradeMatch[1]);
     const row = db.query("SELECT * FROM investment_trades WHERE id=? AND userId=?").get(id, userId) as any;
     if (!row) return notFound();
+    removeTradeTransaction(row);
     db.query("DELETE FROM investment_trades WHERE id=? AND userId=?").run(id, userId);
     rebuildHolding(row.investmentId);
     logAudit(userId, "DELETE", "investment_trade", id, `${row.txnType} qty=${row.quantity}`);
@@ -569,6 +671,8 @@ export async function handleModules(req: Request, url: URL, userId: number, meth
     const amount = txnType === "Dividend" ? Number(b.amount != null ? b.amount : row.amount || 0) : qty * price;
     const ratio = txnType === "Split" ? Number(b.ratio != null ? b.ratio : row.ratio || 0) : null;
     const notes = b.notes !== undefined ? (b.notes ? String(b.notes) : null) : row.notes;
+    const accountId = b.accountId !== undefined ? (b.accountId ? Number(b.accountId) : null) : (row.accountId ? Number(row.accountId) : null);
+    if (accountId && !db.query("SELECT id FROM accounts WHERE id=? AND userId=?").get(accountId, userId)) return badRequest("Invalid account");
     if (qty < 0 || price < 0 || charges < 0) return badRequest("Values must be positive");
     if (txnType !== "Dividend" && txnType !== "Bonus" && txnType !== "Split" && (qty <= 0 || price < 0)) return badRequest("Quantity and price are required");
     if (txnType === "Dividend" && amount <= 0) return badRequest("Dividend amount is required");
@@ -583,10 +687,11 @@ export async function handleModules(req: Request, url: URL, userId: number, meth
         if (qty > avail + 0.0001) throw new Error(`You hold only ${avail} units`);
       }
       db.query(
-        "INSERT INTO investment_trades (id,userId,investmentId,date,txnType,quantity,price,amount,charges,ratio,notes) VALUES (?,?,?,?,?,?,?,?,?,?,?)"
-      ).run(id, userId, inv.id, date, txnType, qty, price, amount, charges, ratio, notes);
+        "INSERT INTO investment_trades (id,userId,investmentId,date,txnType,quantity,price,amount,charges,ratio,notes,accountId,transactionId) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
+      ).run(id, userId, inv.id, date, txnType, qty, price, amount, charges, ratio, notes, accountId, row.transactionId || null);
       rebuildHolding(inv.id);
       db.exec("COMMIT");
+      syncTradeTransaction(id);
     } catch (e: any) {
       try { db.exec("ROLLBACK"); } catch {}
       return badRequest(e?.message || "Could not update trade");

@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync, existsSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { safeExt, isSafeFilename, mimeForFile } from "./security";
+import { allAccountBalances } from "./finance";
 
 const UPLOAD_ROOT = join(process.env.APEX_DATA_DIR || "./data", "uploads");
 
@@ -58,7 +59,7 @@ export function suggestCategory(text: string, kind: "income" | "expense" = "expe
 }
 
 // ---------- Investments ----------
-const ASSET_TYPES = ["Stock", "Mutual fund", "ETF", "Gold", "Silver", "InvIT", "Bond", "Other"];
+const ASSET_TYPES = ["Stock", "Mutual fund", "ETF", "Gold", "Silver", "InvIT", "Bond", "Fixed deposit", "Other"];
 const TRADE_TYPES = ["Buy", "Sell", "SIP", "Dividend", "Bonus", "Split"];
 
 function rebuildHolding(invId: number) {
@@ -214,8 +215,16 @@ function dayTradeSummary(userId: number) {
     dayMap[d].trades++;
     dayMap[d].net += t.net;
   }
+  const segMap: Record<string, { segment: string; trades: number; closed: number; net: number; charges: number }> = {};
+  for (const t of rows) {
+    const seg = t.segment || "Intraday";
+    if (!segMap[seg]) segMap[seg] = { segment: seg, trades: 0, closed: 0, net: 0, charges: 0 };
+    segMap[seg].trades++;
+    if (t.closed) { segMap[seg].closed++; segMap[seg].net += t.net; segMap[seg].charges += t.charges; }
+  }
   return {
     trades: rows,
+    bySegment: Object.values(segMap),
     journal: Object.values(dayMap).sort((a, b) => (a.date < b.date ? 1 : -1)),
     total: rows.length,
     closedCount: closed.length,
@@ -277,15 +286,28 @@ export function getPlanning(userId: number) {
   const investedThisMonth = db.query(
     "SELECT COALESCE(SUM(amount),0) as total FROM investment_trades WHERE userId=? AND txnType IN ('Buy','SIP') AND date>=? AND date<=? AND (ratio IS NULL)"
   ).get(userId, first, last) as any;
+  // Emergency fund = money in cash, savings bank and UPI wallets
+  const accs = allAccountBalances(userId);
+  const emergencyActual = accs
+    .filter((a: any) => ["Cash wallet", "Savings bank account", "UPI wallet"].includes(a.type))
+    .reduce((s: number, a: any) => s + Math.max(0, Number(a.balance || 0)), 0);
+  // Income allocation rules (percent of this month income)
+  const allocRows = db.query("SELECT * FROM allocations WHERE userId=? ORDER BY id").all(userId) as any[];
+  const allocations = allocRows.map((a) => ({
+    ...a,
+    amount: income > 0 ? (income * Number(a.percent || 0)) / 100 : 0,
+  }));
   return {
     savingsRate,
     savedThisMonth: saved,
     spentThisMonth: expense,
     incomeThisMonth: income,
-    budgetStatus,
+    budgetStatus: budgetStatus.map((b) => ({ ...b, remaining: Number(b.limitAmount || 0) - Number(b.spent || 0) })),
+    allocations,
+    allocationPercent: allocations.reduce((s, a) => s + Number(a.percent || 0), 0),
     targets: {
       Savings: { target: targetMap["Savings"] || 0, actual: Math.max(0, saved) },
-      "Emergency fund": { target: targetMap["Emergency fund"] || 0, actual: 0 },
+      "Emergency fund": { target: targetMap["Emergency fund"] || 0, actual: emergencyActual },
       Investment: { target: targetMap["Investment"] || 0, actual: Number(investedThisMonth?.total || 0) },
     },
   };
@@ -664,16 +686,21 @@ export async function handleModules(req: Request, url: URL, userId: number, meth
     const brokerage = Number(b.brokerage || 0), taxes = Number(b.taxes || 0), otherCharges = Number(b.otherCharges || 0);
     if (brokerage < 0 || taxes < 0 || otherCharges < 0) return badRequest("Charges must be positive");
     if (b.screenshot && !isSafeFilename(String(b.screenshot))) return badRequest("Invalid screenshot name");
+    const segment = ["Intraday", "F&O", "Delivery"].includes(b.segment) ? b.segment : "Intraday";
+    const strategy = b.strategy ? String(b.strategy).trim().slice(0, 80) : null;
+    const contractNote = b.contractNote ? String(b.contractNote) : null;
+    if (contractNote && !isSafeFilename(contractNote)) return badRequest("Invalid contract note name");
     const dup = db.query(
       "SELECT id FROM day_trades WHERE userId=? AND lower(symbol)=lower(?) AND side=? AND entryDate=? AND quantity=? AND entryPrice=? AND COALESCE(exitPrice,-1)=COALESCE(?, -1) LIMIT 1"
     ).get(userId, String(b.symbol).trim(), side, entryDate, qty, entry, exitPrice) as any;
     if (dup && !b.force) return json({ duplicate: true, existingId: dup.id, error: "Possible duplicate trade" }, 409);
     const ins = db.query(
-      `INSERT INTO day_trades (userId,symbol,side,quantity,entryPrice,exitPrice,entryDate,exitDate,brokerage,taxes,otherCharges,notes,screenshot,screenshotType)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      `INSERT INTO day_trades (userId,symbol,side,quantity,entryPrice,exitPrice,entryDate,exitDate,brokerage,taxes,otherCharges,notes,screenshot,screenshotType,segment,strategy,contractNote)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
     ).run(userId, String(b.symbol).trim(), side, qty, entry, exitPrice, entryDate, exitDate, brokerage, taxes, otherCharges,
-      b.notes ? String(b.notes) : null, b.screenshot ? String(b.screenshot) : null, b.screenshotType ? String(b.screenshotType) : null);
-    logAudit(userId, "CREATE", "day_trade", Number(ins.lastInsertRowid), `${side} ${b.symbol} qty=${qty} entry=${entry} exit=${exitPrice ?? "-"}`);
+      b.notes ? String(b.notes) : null, b.screenshot ? String(b.screenshot) : null, b.screenshotType ? String(b.screenshotType) : null,
+      segment, strategy, contractNote);
+    logAudit(userId, "CREATE", "day_trade", Number(ins.lastInsertRowid), `${segment} ${side} ${b.symbol} qty=${qty} entry=${entry} exit=${exitPrice ?? "-"}`);
     return json({ trade: { id: Number(ins.lastInsertRowid) } });
   }
   if (path === "/api/daytrades/screenshot" && method === "POST") {
@@ -687,6 +714,17 @@ export async function handleModules(req: Request, url: URL, userId: number, meth
     writeFileSync(join(userDir(userId), filename), Buffer.from(await file.arrayBuffer()));
     return json({ screenshot: filename, screenshotType: mimeForFile(filename) });
   }
+  if (path === "/api/daytrades/contract-note" && method === "POST") {
+    const form = await req.formData();
+    const file = form.get("file") as File | null;
+    if (!file) return badRequest("File required");
+    if (file.size > 15 * 1024 * 1024) return badRequest("File is larger than 15 MB");
+    const ext = safeExt(file.name || "", "", "doc");
+    if (!ext) return badRequest("Only PDF, image, CSV or Excel files are allowed");
+    const filename = `${Date.now()}-${randomBytes(6).toString("hex")}.${ext}`;
+    writeFileSync(join(userDir(userId), filename), Buffer.from(await file.arrayBuffer()));
+    return json({ contractNote: filename, contractNoteType: mimeForFile(filename) });
+  }
   const dtMatch = path.match(/^\/api\/daytrades\/(\d+)$/);
   if (dtMatch) {
     const id = Number(dtMatch[1]);
@@ -698,11 +736,16 @@ export async function handleModules(req: Request, url: URL, userId: number, meth
       if (exitPrice != null && exitPrice <= 0) return badRequest("Exit price must be greater than zero");
       const exitDate = exitPrice != null ? (b.exitDate ? toIsoDate(String(b.exitDate)) || row.exitDate : (row.exitDate || row.entryDate)) : null;
       const oldShot = row.screenshot;
+      const oldNote = row.contractNote;
       const newShot = b.screenshot !== undefined ? (b.screenshot ? String(b.screenshot) : null) : row.screenshot;
       if (newShot && !isSafeFilename(newShot)) return badRequest("Invalid screenshot name");
+      const newNote = b.contractNote !== undefined ? (b.contractNote ? String(b.contractNote) : null) : row.contractNote;
+      if (newNote && !isSafeFilename(newNote)) return badRequest("Invalid contract note name");
+      const segment = b.segment ? ([ "Intraday", "F&O", "Delivery" ].includes(b.segment) ? b.segment : row.segment) : row.segment;
+      const strategy = b.strategy !== undefined ? (b.strategy ? String(b.strategy).trim().slice(0, 80) : null) : row.strategy;
       db.query(
         `UPDATE day_trades SET symbol=?, side=?, quantity=?, entryPrice=?, exitPrice=?, entryDate=?, exitDate=?,
-         brokerage=?, taxes=?, otherCharges=?, notes=?, screenshot=?, screenshotType=?, updatedAt=datetime('now') WHERE id=? AND userId=?`
+         brokerage=?, taxes=?, otherCharges=?, notes=?, screenshot=?, screenshotType=?, segment=?, strategy=?, contractNote=?, updatedAt=datetime('now') WHERE id=? AND userId=?`
       ).run(
         b.symbol ? String(b.symbol).trim() : row.symbol,
         b.side === "Short" ? "Short" : (b.side === "Long" ? "Long" : row.side),
@@ -717,16 +760,21 @@ export async function handleModules(req: Request, url: URL, userId: number, meth
         b.notes !== undefined ? (b.notes ? String(b.notes) : null) : row.notes,
         newShot,
         b.screenshotType !== undefined ? b.screenshotType : row.screenshotType,
+        segment, strategy, newNote,
         id, userId
       );
       if (oldShot && newShot !== oldShot) {
         try { const p = join(userDir(userId), oldShot); if (existsSync(p)) unlinkSync(p); } catch {}
+      }
+      if (oldNote && newNote !== oldNote) {
+        try { const p = join(userDir(userId), oldNote); if (existsSync(p)) unlinkSync(p); } catch {}
       }
       logAudit(userId, "UPDATE", "day_trade", id, `${row.symbol}`);
       return json({ ok: true });
     }
     if (method === "DELETE") {
       if (row.screenshot) { try { const p = join(userDir(userId), row.screenshot); if (existsSync(p)) unlinkSync(p); } catch {} }
+      if (row.contractNote) { try { const p = join(userDir(userId), row.contractNote); if (existsSync(p)) unlinkSync(p); } catch {} }
       db.query("DELETE FROM day_trades WHERE id=? AND userId=?").run(id, userId);
       logAudit(userId, "DELETE", "day_trade", id, `${row.symbol}`);
       return json({ ok: true });
@@ -740,6 +788,15 @@ export async function handleModules(req: Request, url: URL, userId: number, meth
     const file = Bun.file(join(userDir(userId), row.screenshot));
     if (!(await file.exists())) return notFound();
     return new Response(file, { headers: { "Content-Type": mimeForFile(row.screenshot), "Cache-Control": "private, no-store" } });
+  }
+  const dtNoteMatch = path.match(/^\/api\/daytrades\/(\d+)\/contract-note$/);
+  if (dtNoteMatch && method === "GET") {
+    const id = Number(dtNoteMatch[1]);
+    const row = db.query("SELECT contractNote FROM day_trades WHERE id=? AND userId=?").get(id, userId) as any;
+    if (!row || !row.contractNote || !isSafeFilename(row.contractNote)) return notFound();
+    const file = Bun.file(join(userDir(userId), row.contractNote));
+    if (!(await file.exists())) return notFound();
+    return new Response(file, { headers: { "Content-Type": mimeForFile(row.contractNote), "Content-Disposition": `inline; filename="${row.contractNote}"`, "Cache-Control": "private, no-store" } });
   }
 
   // ===== Targets =====
@@ -757,6 +814,52 @@ export async function handleModules(req: Request, url: URL, userId: number, meth
     ).run(userId, b.kind, amount);
     logAudit(userId, "UPDATE", "target", null, `${b.kind}=${amount}`);
     return json({ ok: true });
+  }
+
+  // ===== Income allocation rules =====
+  if (path === "/api/allocations" && method === "GET") {
+    const plan = getPlanning(userId);
+    return json({ allocations: plan.allocations, percentTotal: plan.allocationPercent, incomeThisMonth: plan.incomeThisMonth });
+  }
+  if (path === "/api/allocations" && method === "POST") {
+    const b = await readJson(req);
+    const name = String(b?.name || "").trim().slice(0, 60);
+    if (!name) return badRequest("Enter a name for the allocation");
+    const kind = ["Needs", "Wants", "Investment", "Savings", "Emergency", "Other"].includes(b?.kind) ? b.kind : "Other";
+    const percent = Number(b?.percent);
+    if (!(percent > 0) || percent > 100) return badRequest("Percent must be between 0 and 100");
+    try {
+      const ins = db.query("INSERT INTO allocations (userId,name,kind,percent) VALUES (?,?,?,?)").run(userId, name, kind, percent);
+      logAudit(userId, "CREATE", "allocation", Number(ins.lastInsertRowid), `${name} ${percent}%`);
+      return json({ allocation: { id: Number(ins.lastInsertRowid) } });
+    } catch {
+      return badRequest("An allocation with this name already exists");
+    }
+  }
+  const allocMatch = path.match(/^\/api\/allocations\/(\d+)$/);
+  if (allocMatch) {
+    const id = Number(allocMatch[1]);
+    const row = db.query("SELECT * FROM allocations WHERE id=? AND userId=?").get(id, userId) as any;
+    if (!row) return notFound();
+    if (method === "PUT") {
+      const b = await readJson(req);
+      const percent = b.percent !== undefined ? Number(b.percent) : row.percent;
+      if (!(percent >= 0) || percent > 100) return badRequest("Percent must be between 0 and 100");
+      try {
+        db.query("UPDATE allocations SET name=?, kind=?, percent=?, updatedAt=datetime('now') WHERE id=? AND userId=?").run(
+          b.name ? String(b.name).trim().slice(0, 60) : row.name,
+          b.kind && ["Needs", "Wants", "Investment", "Savings", "Emergency", "Other"].includes(b.kind) ? b.kind : row.kind,
+          percent, id, userId
+        );
+      } catch { return badRequest("An allocation with this name already exists"); }
+      logAudit(userId, "UPDATE", "allocation", id, `${row.name} ${percent}%`);
+      return json({ ok: true });
+    }
+    if (method === "DELETE") {
+      db.query("DELETE FROM allocations WHERE id=? AND userId=?").run(id, userId);
+      logAudit(userId, "DELETE", "allocation", id, `${row.name}`);
+      return json({ ok: true });
+    }
   }
 
   // ===== Audit log =====
@@ -900,12 +1003,75 @@ export async function handleModules(req: Request, url: URL, userId: number, meth
       journal: dtClosed.map((t) => ({ date: t.exitDate || t.entryDate, symbol: t.symbol, side: t.side, qty: t.quantity, entry: t.entryPrice, exit: t.exitPrice, charges: t.charges, net: t.net })),
     };
     const mtf = mtfSummary(userId);
+    const invSummary = investmentSummary(userId);
+    // Monthly / quarterly / yearly cash flow series
+    const monthly = db.query(
+      `SELECT substr(date,1,7) as period,
+        SUM(CASE WHEN type IN ('Income','Refund') THEN amount ELSE 0 END) as income,
+        SUM(CASE WHEN type='Expense' THEN amount ELSE 0 END) as expense
+       FROM transactions WHERE userId=? AND date>=? AND date<=? GROUP BY substr(date,1,7) ORDER BY period`
+    ).all(userId, from, to) as any[];
+    const quarterly = db.query(
+      `SELECT substr(date,1,4) || '-Q' || CAST(((CAST(substr(date,6,2) AS INTEGER)-1)/3)+1 AS TEXT) as period,
+        SUM(CASE WHEN type IN ('Income','Refund') THEN amount ELSE 0 END) as income,
+        SUM(CASE WHEN type='Expense' THEN amount ELSE 0 END) as expense
+       FROM transactions WHERE userId=? AND date>=? AND date<=? GROUP BY period ORDER BY period`
+    ).all(userId, from, to) as any[];
+    const yearly = db.query(
+      `SELECT substr(date,1,4) as period,
+        SUM(CASE WHEN type IN ('Income','Refund') THEN amount ELSE 0 END) as income,
+        SUM(CASE WHEN type='Expense' THEN amount ELSE 0 END) as expense
+       FROM transactions WHERE userId=? AND date>=? AND date<=? GROUP BY substr(date,1,4) ORDER BY period`
+    ).all(userId, from, to) as any[];
+    const dividendsList = db.query(
+      `SELECT t.id, t.date, t.amount, t.notes, i.symbol, i.name FROM investment_trades t JOIN investments i ON i.id=t.investmentId
+       WHERE t.userId=? AND t.txnType='Dividend' AND t.date>=? AND t.date<=? ORDER BY t.date DESC, t.id DESC LIMIT 100`
+    ).all(userId, from, to);
+    const netWorthHistory = db.query(
+      "SELECT date, netWorth, assets, liabilities, investments, cash FROM wealth_snapshots WHERE userId=? AND date>=? AND date<=? ORDER BY date"
+    ).all(userId, from === "0000-01-01" ? "0000-01-01" : from, to);
+    const expenseBreakdown = db.query(
+      `SELECT COALESCE(c.name,'Uncategorized') as category, SUM(t.amount) as total
+       FROM transactions t LEFT JOIN categories c ON c.id=t.categoryId
+       WHERE t.userId=? AND t.type='Expense' AND t.date>=? AND t.date<=? GROUP BY COALESCE(c.name,'Uncategorized') ORDER BY total DESC`
+    ).all(userId, from, to);
+    const dtMonthMap: Record<string, { period: string; trades: number; net: number }> = {};
+    for (const t of dtClosed) {
+      const p = String(t.exitDate || t.entryDate || "").slice(0, 7);
+      if (!p) continue;
+      if (!dtMonthMap[p]) dtMonthMap[p] = { period: p, trades: 0, net: 0 };
+      dtMonthMap[p].trades++; dtMonthMap[p].net += t.net;
+    }
+    const tradingByMonth = Object.values(dtMonthMap).sort((a, b) => (a.period < b.period ? -1 : 1));
+    // Budget vs actual for the selected year (fall back to the current year for open-ended ranges)
+    let year = Number(String(to).slice(0, 4)) || new Date().getFullYear();
+    if (year > new Date().getFullYear()) year = new Date().getFullYear();
+    const budgetRows = db.query("SELECT * FROM budgets WHERE userId=? AND year=? ORDER BY month, category").all(userId, year) as any[];
+    const budgetVsActual = budgetRows.map((b) => {
+      let bFrom: string, bTo: string;
+      if (Number(b.month) === 0) { bFrom = `${b.year}-01-01`; bTo = `${b.year}-12-31`; }
+      else { const m = String(b.month).padStart(2, "0"); bFrom = `${b.year}-${m}-01`; const ld = new Date(b.year, Number(b.month), 0).getDate(); bTo = `${b.year}-${m}-${String(ld).padStart(2, "0")}`; }
+      const r = db.query(
+        `SELECT COALESCE(SUM(t.amount),0) as total FROM transactions t LEFT JOIN categories c ON c.id=t.categoryId
+         WHERE t.userId=? AND t.type='Expense' AND t.date>=? AND t.date<=? AND (?='Overall' OR COALESCE(c.name,'Uncategorized')=?)`
+      ).get(userId, bFrom, bTo, b.category, b.category) as any;
+      const spent = Number(r?.total || 0);
+      const limit = Number(b.limitAmount || 0);
+      return { ...b, spent, remaining: limit - spent, pct: limit > 0 ? (spent / limit) * 100 : 0, label: Number(b.month) === 0 ? `Year ${b.year}` : `${String(b.month).padStart(2, "0")}/${b.year}` };
+    });
     return json({
       totals,
-      investments: { realizedPl: invRealized, bought: invBought, sold: invSold, dividends: invDividends, ...investmentSummary(userId) },
+      monthly, quarterly, yearly,
+      investments: { realizedPl: invRealized, bought: invBought, sold: invSold, dividends: invDividends, ...invSummary },
       mtf: { openCount: mtf.openCount, outstanding: mtf.outstanding, pl: mtf.pl, accruedInterest: mtf.accruedInterest, positions: mtf.positions },
       dayTrading: dayTrade,
       budgetStatus: getPlanning(userId).budgetStatus,
+      budgetVsActual,
+      expenseBreakdown,
+      dividendsList,
+      netWorthHistory,
+      topHoldings: invSummary.holdings.slice(0, 5),
+      tradingByMonth,
     });
   }
 

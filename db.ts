@@ -238,7 +238,46 @@ export function migrate() {
     createdAt TEXT NOT NULL DEFAULT (datetime('now')),
     FOREIGN KEY(userId) REFERENCES users(id) ON DELETE CASCADE
   );
+
+  CREATE TABLE IF NOT EXISTS allocations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    userId INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'expense',
+    percent REAL NOT NULL DEFAULT 0,
+    createdAt TEXT NOT NULL DEFAULT (datetime('now')),
+    updatedAt TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(userId, name),
+    FOREIGN KEY(userId) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS wealth_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    userId INTEGER NOT NULL,
+    date TEXT NOT NULL,
+    netWorth REAL NOT NULL,
+    assets REAL NOT NULL,
+    liabilities REAL NOT NULL,
+    investments REAL NOT NULL DEFAULT 0,
+    cash REAL NOT NULL DEFAULT 0,
+    createdAt TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(userId, date),
+    FOREIGN KEY(userId) REFERENCES users(id) ON DELETE CASCADE
+  );
   `);
+
+  // Safe column upgrades for existing databases (keeps all old data)
+  ensureColumn("day_trades", "segment", "TEXT NOT NULL DEFAULT 'Intraday'");
+  ensureColumn("day_trades", "strategy", "TEXT");
+  ensureColumn("day_trades", "contractNote", "TEXT");
+  ensureColumn("reminders", "kind", "TEXT NOT NULL DEFAULT 'Bill'");
+}
+
+function ensureColumn(table: string, col: string, ddl: string) {
+  const cols = db.query(`PRAGMA table_info(${table})`).all() as any[];
+  if (!cols.some((c) => c.name === col)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl}`);
+  }
 }
 
 migrate();

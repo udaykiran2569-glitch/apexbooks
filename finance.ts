@@ -6,6 +6,7 @@ export const ACCOUNT_TYPES = [
   "Current bank account",
   "UPI wallet",
   "Credit card",
+  "Loan account",
   "Digital wallet",
   "Other account",
 ];

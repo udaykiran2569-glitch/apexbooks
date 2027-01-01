@@ -21,8 +21,9 @@ function renderAuth(mode="login"){
   app.innerHTML = `
   <div class="auth-wrap">
     <div class="card auth-card">
-      <h2 style="margin-top:0">ApexBooks – My Money Manager</h2>
-      <p class="muted">Personal finance, the simple way.</p>
+      <div class="auth-brand"><div class="brand-mark">A</div><div><div class="brand-name">Apex<span>Books</span></div><div class="brand-sub">Personal Finance &amp; Wealth</div></div></div>
+      <h2 style="margin:0 0 4px">Welcome</h2>
+      <p class="muted" style="margin:0 0 14px">Your money, investments and trading in one place.</p>
       <div class="tabs">
         <div class="tab ${mode==="login"?"active":""}" data-mode="login">Login</div>
         <div class="tab ${mode==="register"?"active":""}" data-mode="register">Register</div>
@@ -89,34 +90,126 @@ function renderAuth(mode="login"){
 }
 
 // ---------- App shell ----------
-const NAV = [
-  ["dashboard","Dashboard","📊"],["transactions","Transactions","💸"],["add","Add Transaction","➕"],["accounts","My Accounts","🏦"],
-  ["bills","Bills & Receipts","🧾"],["income","Income","📈"],["expenses","Expenses","📉"],["budgets","Budgets","🎯"],
-  ["investments","Investments","💼"],["mtf","MTF","⚖️"],["daytrading","Day Trading","⚡"],["import","Smart Import","📥"],
-  ["reports","Reports","📑"],["reminders","Reminders","⏰"],["ai","AI Assistant","🤖"],["settings","Settings","⚙️"]
+const ICONS = {
+  grid:'<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  list:'<path d="M8 6h13M8 12h13M8 18h13"/><circle cx="3.5" cy="6" r="1"/><circle cx="3.5" cy="12" r="1"/><circle cx="3.5" cy="18" r="1"/>',
+  plus:'<path d="M12 5v14M5 12h14"/>',
+  wallet:'<path d="M3 7a2 2 0 0 1 2-2h13v4"/><path d="M3 7v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2H5a2 2 0 0 1-2-2z"/><circle cx="16.5" cy="15" r="1"/>',
+  tag:'<path d="M20.6 13.4 12.4 21.6a2 2 0 0 1-2.8 0L3 15V3h12l5.6 5.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.2"/>',
+  target:'<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2"/>',
+  receipt:'<path d="M6 2h12v20l-3-2-3 2-3-2-3 2V2z"/><path d="M9 7h6M9 11h6"/>',
+  bell:'<path d="M18 8a6 6 0 1 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21a2 2 0 0 0 4 0"/>',
+  trendUp:'<path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/>',
+  trendDown:'<path d="M3 7l6 6 4-4 8 8"/><path d="M15 17h6v-6"/>',
+  briefcase:'<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M3 13h18"/>',
+  scale:'<path d="M12 3v18M7 21h10M5 7h14"/><path d="M5 7l-3 7a3 3 0 0 0 6 0L5 7zM19 7l-3 7a3 3 0 0 0 6 0l-3-7z"/>',
+  zap:'<path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/>',
+  chart:'<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  upload:'<path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>',
+  bot:'<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V5M9 14h.01M15 14h.01M9 17h6"/><circle cx="12" cy="4" r="1"/>',
+  settings:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/>',
+  search:'<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  menu:'<path d="M4 6h16M4 12h16M4 18h16"/>',
+  sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  moon:'<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
+  logout:'<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/>',
+  chevL:'<path d="m15 18-6-6 6-6"/>',
+  chevR:'<path d="m9 18 6-6-6-6"/>',
+  coins:'<circle cx="9" cy="9" r="6"/><path d="M15 6.5a6 6 0 1 1-6.5 9"/>',
+  home:'<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
+  download:'<path d="M12 4v12M7 11l5 5 5-5"/><path d="M4 20h16"/>',
+  shield:'<path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6l-8-3z"/>',
+};
+function ico(name, cls){ return `<svg class="${cls||''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]||ICONS.grid}</svg>`; }
+window.ico = ico;
+
+const NAV_GROUPS = [
+  ["Overview", [["dashboard","Dashboard","grid"]]],
+  ["Money", [
+    ["transactions","Transactions","list"],
+    ["add","Add Transaction","plus"],
+    ["accounts","Accounts","wallet"],
+    ["categories","Categories","tag"],
+    ["budgets","Budgets & Allocation","target"],
+    ["bills","Bills & Receipts","receipt"],
+    ["reminders","Reminders & EMIs","bell"],
+    ["income","Income","trendUp"],
+    ["expenses","Expenses","trendDown"],
+  ]],
+  ["Wealth", [
+    ["investments","Investments","briefcase"],
+    ["mtf","MTF Positions","scale"],
+    ["daytrading","Trading Journal","zap"],
+  ]],
+  ["Insights", [
+    ["reports","Reports & Analytics","chart"],
+    ["import","Smart Import","upload"],
+    ["ai","Smart Assistant","bot"],
+  ]],
+  ["System", [["settings","Settings","settings"]]],
 ];
+const NAV = NAV_GROUPS.flatMap(g=>g[1]);
+const VIEW_SUBS = {
+  dashboard:"Your money, investments and trading at a glance",
+  transactions:"Search, filter and edit all your records",
+  add:"Record an income, expense, transfer or refund",
+  accounts:"Cash, bank, credit card and loan accounts",
+  categories:"Manage income and expense categories",
+  budgets:"Allocation rules, expense limits and goals",
+  bills:"Upload bills and receipts",
+  reminders:"Upcoming bills, EMIs, SIPs and recurring payments",
+  income:"All income records",
+  expenses:"All expense records",
+  investments:"Stocks, mutual funds, SIPs, gold, FD and more",
+  mtf:"Margin trading positions, interest and liabilities",
+  daytrading:"Intraday and F&O trade journal",
+  reports:"Monthly, quarterly and yearly analytics",
+  import:"Upload statements and confirm extracted records",
+  ai:"Ask questions about your saved data",
+  settings:"Backup, restore, demo data and account",
+};
+
+function initialsOf(name){
+  const parts=String(name||"").trim().split(/\s+/).filter(Boolean);
+  if(!parts.length) return "U";
+  return (parts[0][0]+(parts[1]?parts[1][0]:"")).toUpperCase();
+}
 
 function renderShell(){
   const app=document.getElementById("app");
   if(localStorage.getItem("navCollapsed")==="1") document.body.classList.add("nav-collapsed");
+  const themeIcon = state.theme==="light" ? "moon" : "sun";
+  const themeLabel = state.theme==="light" ? "Dark mode" : "Light mode";
   app.innerHTML = `
   <div class="app-shell">
     <aside class="sidebar" id="sidebar">
       <div class="brand-row">
-        <div>
-          <div class="brand">Apex<span>Books</span></div>
-          <div class="sub">My Money Manager</div>
+        <div class="brand-wrap">
+          <div class="brand-mark">A</div>
+          <div class="brand-text"><div class="brand-name">Apex<span>Books</span></div><div class="brand-sub">Wealth Manager</div></div>
         </div>
-        <button class="btn ghost collapse-btn" id="collapseBtn" title="Collapse sidebar">«</button>
+        <button class="icon-btn collapse-btn" id="collapseBtn" title="Collapse sidebar">${ico("chevL")}</button>
       </div>
-      ${NAV.map(([k,l,ic])=>`<div class="nav-item" data-view="${k}" title="${l}"><span class="ico">${ic}</span><span class="nav-label">${l}</span></div>`).join("")}
-      <div style="margin-top:20px"><button class="btn ghost theme-btn" id="themeToggle" style="width:100%"><span class="ico">🌓</span><span class="nav-label">Toggle theme</span></button></div>
+      <nav class="nav">
+        ${NAV_GROUPS.map(([g,items])=>`<div class="nav-group"><div class="nav-group-label">${g}</div>${items.map(([k,l,i])=>`<div class="nav-item" data-view="${k}" title="${l}"><span class="nav-ico">${ico(i)}</span><span class="nav-label">${l}</span></div>`).join("")}</div>`).join("")}
+      </nav>
+      <div class="sidebar-foot">
+        <button class="nav-item theme-btn" id="themeToggle"><span class="nav-ico">${ico(themeIcon)}</span><span class="nav-label" id="themeLabel">${themeLabel}</span></button>
+        <div class="user-chip">
+          <div class="avatar">${esc(initialsOf(state.user?.name))}</div>
+          <div class="user-meta"><div class="user-name">${esc(state.user?.name||"")}</div><div class="user-email">${esc(state.user?.email||"")}</div></div>
+          <button class="icon-btn" id="logoutBtn" title="Logout" style="width:32px;height:32px">${ico("logout")}</button>
+        </div>
+      </div>
     </aside>
     <main class="main">
       <div class="topbar">
-        <button class="btn menu-toggle" id="menuToggle">☰</button>
-        <h1 id="viewTitle">Dashboard</h1>
-        <div class="actions">
+        <div class="topbar-left">
+          <button class="icon-btn menu-toggle" id="menuToggle" title="Menu">${ico("menu")}</button>
+          <div><h1 id="viewTitle">Dashboard</h1><div class="topbar-sub" id="viewSub"></div></div>
+        </div>
+        <div class="topbar-actions">
+          <div class="search-box">${ico("search")}<input id="globalSearch" placeholder="Search transactions..."></div>
           <button class="btn primary" id="quickAdd" style="display:none">+ Add transaction</button>
         </div>
       </div>
@@ -124,35 +217,53 @@ function renderShell(){
     </main>
   </div>
   <nav class="bottom-nav" id="bottomNav">
-    <div class="bn-item" data-view="dashboard"><span>📊</span>Home</div>
-    <div class="bn-item" data-view="transactions"><span>💸</span>Transactions</div>
-    <div class="bn-item bn-add" data-view="add"><span>＋</span>Add</div>
-    <div class="bn-item" data-view="investments"><span>💼</span>Invest</div>
-    <div class="bn-item" id="bnMenu"><span>☰</span>Menu</div>
+    <div class="bn-item" data-view="dashboard">${ico("home")}Home</div>
+    <div class="bn-item" data-view="transactions">${ico("list")}Transactions</div>
+    <div class="bn-item bn-add" data-view="add"><span class="bn-plus">${ico("plus")}</span>Add</div>
+    <div class="bn-item" data-view="investments">${ico("briefcase")}Invest</div>
+    <div class="bn-item" id="bnMenu">${ico("menu")}Menu</div>
   </nav>
   <div class="modal-backdrop" id="modalBackdrop"><div class="modal" id="modal"></div></div>
   <div class="toast" id="toast"></div>`;
-  document.querySelectorAll(".nav-item").forEach(n=>n.addEventListener("click",()=>navigate(n.dataset.view)));
+  document.querySelectorAll(".nav-item[data-view]").forEach(n=>n.addEventListener("click",()=>navigate(n.dataset.view)));
   document.querySelectorAll(".bn-item[data-view]").forEach(n=>n.addEventListener("click",()=>navigate(n.dataset.view)));
   document.getElementById("bnMenu").addEventListener("click",()=>document.getElementById("sidebar").classList.toggle("open"));
-  document.getElementById("themeToggle").addEventListener("click",()=>setTheme(state.theme==="light"?"dark":"light"));
+  document.getElementById("themeToggle").addEventListener("click",()=>{
+    setTheme(state.theme==="light"?"dark":"light");
+    const t=document.getElementById("themeToggle");
+    if(t){ const isLight=state.theme==="light"; t.innerHTML=`<span class="nav-ico">${ico(isLight?"moon":"sun")}</span><span class="nav-label">${isLight?"Dark mode":"Light mode"}</span>`; }
+    renderView(state.view);
+  });
   document.getElementById("menuToggle").addEventListener("click",()=>document.getElementById("sidebar").classList.toggle("open"));
   document.getElementById("collapseBtn").addEventListener("click",()=>{
     const collapsed=document.body.classList.toggle("nav-collapsed");
     localStorage.setItem("navCollapsed", collapsed?"1":"0");
-    document.getElementById("collapseBtn").textContent = collapsed?"»":"«";
   });
   document.getElementById("quickAdd").addEventListener("click",()=>navigate("add"));
+  const gs=document.getElementById("globalSearch");
+  if(gs) gs.addEventListener("keydown",e=>{
+    if(e.key==="Enter"){
+      state.pendingSearch=gs.value.trim();
+      navigate("transactions");
+      document.getElementById("sidebar").classList.remove("open");
+    }
+  });
+  document.getElementById("logoutBtn").addEventListener("click", async ()=>{
+    try{ await api("/api/auth/logout",{method:"POST"}); }catch{}
+    state.user=null; renderAuth("login");
+  });
   setTheme(state.theme);
   navigate("dashboard");
 }
 
 function navigate(view){
   state.view=view;
-  document.querySelectorAll(".nav-item").forEach(n=>n.classList.toggle("active", n.dataset.view===view));
+  document.querySelectorAll(".nav-item[data-view]").forEach(n=>n.classList.toggle("active", n.dataset.view===view));
   document.querySelectorAll(".bn-item[data-view]").forEach(n=>n.classList.toggle("active", n.dataset.view===view));
   const title = NAV.find(x=>x[0]===view)?.[1]||view;
   document.getElementById("viewTitle").textContent=title;
+  const sub=document.getElementById("viewSub");
+  if(sub) sub.textContent = view==="dashboard" ? `Welcome back, ${String(state.user?.name||"").split(/\s+/)[0]||"there"}. ${VIEW_SUBS[view]}.` : (VIEW_SUBS[view]||"");
   const qa=document.getElementById("quickAdd"); if(qa) qa.style.display = view==="add" ? "" : "none";
   document.getElementById("sidebar").classList.remove("open");
   renderView(view);
@@ -177,6 +288,7 @@ async function renderView(view){
     else if(view==="mtf") await renderMTF(c);
     else if(view==="daytrading") await renderDayTrading(c);
     else if(view==="import") await renderImport(c);
+    else if(view==="categories") await renderCategories(c);
     else if(view==="settings") await renderSettings(c);
   }catch(e){ c.innerHTML=`<div class="card">Error: ${esc(e?.data?.error||e.message||e)}</div>`; }
 }
@@ -260,6 +372,7 @@ async function renderTransactions(c){
     </div>
     <div id="txTable"></div>
   </div>`;
+  if(state.pendingSearch){ document.getElementById("txSearch").value=state.pendingSearch; state.pendingSearch=""; }
   const load = async ()=>{
     const params = new URLSearchParams();
     const s=document.getElementById("txSearch").value.trim(); if(s) params.set("search",s);
@@ -451,8 +564,9 @@ function openAccountModal(id=null){
   modal.innerHTML = `
     <h2>${id?"Edit":"Add"} account</h2>
     <label>Name</label><input class="input" id="mAccName" value="${esc(acc?.name||"")}">
-    <label>Type</label><select class="input" id="mAccType">${["Cash wallet","Savings bank account","Current bank account","UPI wallet","Credit card","Digital wallet","Other account"].map(x=>`<option ${acc?.type===x?"selected":""}>${x}</option>`).join("")}</select>
+    <label>Type</label><select class="input" id="mAccType">${["Cash wallet","Savings bank account","Current bank account","UPI wallet","Credit card","Loan account","Digital wallet","Other account"].map(x=>`<option ${acc?.type===x?"selected":""}>${x}</option>`).join("")}</select>
     <label>Opening balance (₹)</label><input class="input" id="mAccBal" type="number" step="0.01" value="${acc?.openingBalance??0}">
+    <div class="muted" style="font-size:12px;margin-top:6px">For a credit card or loan, enter the amount you owe as a negative balance (for example -25000). It counts as a liability in net worth.</div>
     <div style="margin-top:14px;display:flex;gap:8px">
       <button class="btn primary" id="mAccSave">Save</button>
       <button class="btn" id="mAccCancel">Cancel</button>

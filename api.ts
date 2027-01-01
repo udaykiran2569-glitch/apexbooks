@@ -198,7 +198,8 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
 
   // Categories
   if (path === "/api/categories" && method === "GET") {
-    const rows = db.query("SELECT * FROM categories WHERE userId=? ORDER BY name").all(userId);
+    const rows = db.query(`SELECT c.*, (SELECT COUNT(*) FROM transactions t WHERE t.userId=c.userId AND t.categoryId=c.id) as txCount
+      FROM categories c WHERE c.userId=? ORDER BY c.kind, c.name`).all(userId);
     return json({ categories: rows });
   }
   if (path === "/api/categories" && method === "POST") {
@@ -497,18 +498,20 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
     const rows = db.query("SELECT r.*, a.name as accountName FROM reminders r LEFT JOIN accounts a ON a.id=r.accountId WHERE r.userId=? ORDER BY r.dueDate ASC").all(userId);
     return json({ reminders: rows });
   }
+  const REMINDER_KINDS = ["Bill", "EMI", "Credit card", "Insurance", "SIP", "Subscription", "Dividend", "Other"];
   if (path === "/api/reminders" && method === "POST") {
     const b = await readJson(req);
     if (!b?.title || !b?.dueDate) return badRequest("Missing title or due date");
     const due = toIsoDate(String(b.dueDate));
     if (!due) return badRequest("Invalid due date");
-    const ins = db.query(`INSERT INTO reminders (userId,title,category,amount,accountId,frequency,dueDate,remindDaysBefore,paid,notes,isDemo)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(
+    const kind = REMINDER_KINDS.includes(b.kind) ? b.kind : "Bill";
+    const ins = db.query(`INSERT INTO reminders (userId,title,category,amount,accountId,frequency,dueDate,remindDaysBefore,paid,notes,isDemo,kind)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(
       userId, String(b.title).trim(), b.category ? String(b.category) : null,
       b.amount !== undefined && b.amount !== null ? Number(b.amount) : null,
       b.accountId ? Number(b.accountId) : null,
       String(b.frequency || "once"), due, Number(b.remindDaysBefore || 3),
-      b.paid ? 1 : 0, b.notes ? String(b.notes) : null, b.isDemo ? 1 : 0
+      b.paid ? 1 : 0, b.notes ? String(b.notes) : null, b.isDemo ? 1 : 0, kind
     );
     return json({ reminder: { id: Number(ins.lastInsertRowid) } });
   }
@@ -520,7 +523,8 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
     if (method === "PUT") {
       const b = await readJson(req);
       const due = b.dueDate ? toIsoDate(String(b.dueDate)) : row.dueDate;
-      db.query(`UPDATE reminders SET title=?,category=?,amount=?,accountId=?,frequency=?,dueDate=?,remindDaysBefore=?,paid=?,notes=?,updatedAt=datetime('now') WHERE id=? AND userId=?`)
+      const kind = b.kind && REMINDER_KINDS.includes(b.kind) ? b.kind : row.kind;
+      db.query(`UPDATE reminders SET title=?,category=?,amount=?,accountId=?,frequency=?,dueDate=?,remindDaysBefore=?,paid=?,notes=?,kind=?,updatedAt=datetime('now') WHERE id=? AND userId=?`)
         .run(
           b.title ? String(b.title).trim() : row.title,
           b.category !== undefined ? (b.category ? String(b.category) : null) : row.category,
@@ -530,6 +534,7 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
           due, b.remindDaysBefore !== undefined ? Number(b.remindDaysBefore) : row.remindDaysBefore,
           b.paid !== undefined ? (b.paid ? 1 : 0) : row.paid,
           b.notes !== undefined ? (b.notes ? String(b.notes) : null) : row.notes,
+          kind,
           id, userId
         );
       return json({ ok: true });
@@ -544,6 +549,36 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
     const id = Number(remPaidMatch[1]);
     const row = db.query("SELECT * FROM reminders WHERE id=? AND userId=?").get(id, userId) as any;
     if (!row) return notFound();
+    const b = (await readJson(req)) || {};
+    let transactionId: number | null = null;
+    // Optionally post this payment as a real transaction (recurring payment -> transaction)
+    if (b.post === true) {
+      const amount = Number(row.amount || 0);
+      if (!amount || amount <= 0) return badRequest("Set an amount on the reminder before posting a transaction");
+      const accountId = Number(b.accountId || row.accountId || 0);
+      const acc = db.query("SELECT id FROM accounts WHERE id=? AND userId=?").get(accountId, userId);
+      if (!acc) return badRequest("Select a valid account");
+      const date = toIsoDate(String(b.date || new Date().toISOString().slice(0, 10))) || new Date().toISOString().slice(0, 10);
+      const isIncomeReminder = row.kind === "Dividend";
+      const type = isIncomeReminder ? "Income" : "Expense";
+      let categoryId: number | null = null;
+      const catName = row.category ? String(row.category).trim() : (isIncomeReminder ? "Dividends" : "Other");
+      if (catName) {
+        let cat = db.query("SELECT id FROM categories WHERE userId=? AND name=?").get(userId, catName) as any;
+        if (!cat) {
+          const insCat = db.query("INSERT OR IGNORE INTO categories (userId,name,kind) VALUES (?,?,?)").run(userId, catName, isIncomeReminder ? "income" : "expense");
+          cat = { id: Number(insCat.lastInsertRowid) || (db.query("SELECT id FROM categories WHERE userId=? AND name=?").get(userId, catName) as any)?.id };
+        }
+        categoryId = cat?.id ? Number(cat.id) : null;
+      }
+      const paymentMethod = String(b.paymentMethod || (acc ? "Bank transfer" : "UPI"));
+      const ins = db.query(
+        `INSERT INTO transactions (userId,date,type,amount,categoryId,paymentMethod,accountId,merchant,description,notes)
+         VALUES (?,?,?,?,?,?,?,?,?,?)`
+      ).run(userId, date, type, amount, categoryId, paymentMethod, accountId, row.title, `${row.kind || "Bill"}: ${row.title}`, `Auto-posted from reminder #${row.id}`);
+      transactionId = Number(ins.lastInsertRowid);
+      logAudit(userId, "CREATE", "transaction", transactionId, `${type} ${amount} from reminder #${id}`);
+    }
     db.query("UPDATE reminders SET paid=1, updatedAt=datetime('now') WHERE id=? AND userId=?").run(id, userId);
     // create next occurrence for recurring
     if (row.frequency && row.frequency !== "once") {
@@ -553,12 +588,12 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
       else if (row.frequency === "monthly") d.setMonth(d.getMonth() + 1);
       else if (row.frequency === "yearly") d.setFullYear(d.getFullYear() + 1);
       const next = d.toISOString().slice(0, 10);
-      db.query(`INSERT INTO reminders (userId,title,category,amount,accountId,frequency,dueDate,remindDaysBefore,paid,notes,isDemo)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(
-        userId, row.title, row.category, row.amount, row.accountId, row.frequency, next, row.remindDaysBefore, 0, row.notes, row.isDemo
+      db.query(`INSERT INTO reminders (userId,title,category,amount,accountId,frequency,dueDate,remindDaysBefore,paid,notes,isDemo,kind)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        userId, row.title, row.category, row.amount, row.accountId, row.frequency, next, row.remindDaysBefore, 0, row.notes, row.isDemo, row.kind || "Bill"
       );
     }
-    return json({ ok: true });
+    return json({ ok: true, transactionId });
   }
 
   // Dashboard
@@ -567,39 +602,91 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
     const totals = transactionTotals(userId);
     const { first, last } = monthRange();
     const monthTotals = transactionTotals(userId, first, last);
+    const today = new Date().toISOString().slice(0, 10);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const rangeKey = q(url, "range") || "6m";
+    const to = toIsoDate(q(url, "to") || "") || today;
+    let from = toIsoDate(q(url, "from") || "");
+    if (!from) {
+      const d = new Date(to + "T00:00:00");
+      if (rangeKey === "month") from = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-01`;
+      else if (rangeKey === "all") from = "0000-01-01";
+      else {
+        const monthsBack = rangeKey === "3m" ? 2 : rangeKey === "1y" ? 11 : 5;
+        d.setMonth(d.getMonth() - monthsBack);
+        from = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-01`;
+      }
+    }
+    const periodTotals = transactionTotals(userId, from, to);
+    let prevTotals: Record<string, number> = { Income: 0, Expense: 0, Transfer: 0, Refund: 0 };
+    let prevRange = { from: "", to: "" };
+    if (from !== "0000-01-01") {
+      const f = new Date(from + "T00:00:00"), t = new Date(to + "T00:00:00");
+      const spanDays = Math.max(1, Math.round((t.getTime() - f.getTime()) / 86400000) + 1);
+      const pt = new Date(f.getTime() - 86400000);
+      const pf = new Date(pt.getTime() - (spanDays - 1) * 86400000);
+      prevRange = { from: pf.toISOString().slice(0, 10), to: pt.toISOString().slice(0, 10) };
+      prevTotals = transactionTotals(userId, prevRange.from, prevRange.to);
+    }
     const recent = db.query(`SELECT t.*, c.name as categoryName, a.name as accountName
       FROM transactions t LEFT JOIN categories c ON c.id=t.categoryId LEFT JOIN accounts a ON a.id=t.accountId
       WHERE t.userId=? ORDER BY t.date DESC, t.id DESC LIMIT 10`).all(userId);
     const upcoming = db.query(`SELECT * FROM reminders WHERE userId=? AND paid=0 AND dueDate >= date('now') ORDER BY dueDate ASC LIMIT 10`).all(userId);
-    // monthly series last 6 months
-    const series: any[] = [];
-    for (let i = 5; i >= 0; i--) {
-      const d = new Date();
-      d.setMonth(d.getMonth() - i);
-      const r = monthRange(d);
-      const t = transactionTotals(userId, r.first, r.last);
-      series.push({ month: r.first.slice(0, 7), income: t.Income + t.Refund, expense: t.Expense });
-    }
-    // category breakdown this month
+    const series = db.query(
+      `SELECT substr(date,1,7) as month,
+        SUM(CASE WHEN type IN ('Income','Refund') THEN amount ELSE 0 END) as income,
+        SUM(CASE WHEN type='Expense' THEN amount ELSE 0 END) as expense
+       FROM transactions WHERE userId=? AND date>=? AND date<=? GROUP BY substr(date,1,7) ORDER BY month LIMIT 24`
+    ).all(userId, from, to) as any[];
     const catRows = db.query(`SELECT COALESCE(c.name,'Uncategorized') as category, SUM(t.amount) as total
       FROM transactions t LEFT JOIN categories c ON c.id=t.categoryId
       WHERE t.userId=? AND t.type='Expense' AND t.date >= ? AND t.date <= ?
-      GROUP BY COALESCE(c.name,'Uncategorized') ORDER BY total DESC`).all(userId, first, last) as any[];
+      GROUP BY COALESCE(c.name,'Uncategorized') ORDER BY total DESC`).all(userId, from, to) as any[];
     const cash = accounts.filter((a: any) => a.type === "Cash wallet").reduce((s: number, a: any) => s + a.balance, 0);
     const savings = accounts.filter((a: any) => a.type === "Savings bank account").reduce((s: number, a: any) => s + a.balance, 0);
     const bank = accounts.filter((a: any) => a.type === "Current bank account" || a.type === "Savings bank account").reduce((s: number, a: any) => s + a.balance, 0);
     const upi = accounts.filter((a: any) => a.type === "UPI wallet").reduce((s: number, a: any) => s + a.balance, 0);
-    // UPI transaction totals (volume) this+all? all time
     const upiTx = db.query(`SELECT COALESCE(SUM(amount),0) as total FROM transactions WHERE userId=? AND paymentMethod IN ('UPI','Google Pay','PhonePe','Paytm')`).get(userId) as any;
-    const ccOutstanding = accounts.filter((a: any) => a.type === "Credit card").reduce((s: number, a: any) => s + (a.balance < 0 ? -a.balance : 0), 0);
-    const available = accounts.filter((a: any) => a.type !== "Credit card").reduce((s: number, a: any) => s + a.balance, 0);
+    let ccOutstanding = 0, loanOutstanding = 0, assets = 0, liabilities = 0;
+    for (const a of accounts as any[]) {
+      const bal = Number(a.balance || 0);
+      if (a.type === "Credit card") ccOutstanding += bal < 0 ? -bal : 0;
+      if (a.type === "Loan account") loanOutstanding += bal < 0 ? -bal : 0;
+      if (a.type === "Loan account") { liabilities += Math.max(0, -bal); if (bal > 0) assets += bal; }
+      else if (bal >= 0) assets += bal;
+      else liabilities += -bal;
+    }
+    const available = accounts.filter((a: any) => a.type !== "Credit card" && a.type !== "Loan account").reduce((s: number, a: any) => s + a.balance, 0);
     const mods = getModuleSummaries(userId);
+    const inv = mods.investments;
+    const mtf = mods.mtf;
+    assets += inv.value + mtf.equity;
+    const netWorth = assets - liabilities;
     const totalAccounts = accounts.reduce((s: number, a: any) => s + Number(a.balance || 0), 0);
-    const netWorth = totalAccounts + mods.investments.value + mods.mtf.equity;
+    // Record today's snapshot (once per day) so net worth history is real data
+    try {
+      db.query(`INSERT INTO wealth_snapshots (userId,date,netWorth,assets,liabilities,investments,cash) VALUES (?,?,?,?,?,?,?)
+        ON CONFLICT(userId,date) DO UPDATE SET netWorth=excluded.netWorth, assets=excluded.assets, liabilities=excluded.liabilities, investments=excluded.investments, cash=excluded.cash`)
+        .run(userId, today, netWorth, assets, liabilities, inv.value, cash + bank + upi);
+    } catch {}
+    const netWorthHistory = db.query("SELECT date, netWorth, assets, liabilities, investments, cash FROM wealth_snapshots WHERE userId=? AND date>=? AND date<=? ORDER BY date").all(userId, from, to) as any[];
+    const base = db.query("SELECT netWorth FROM wealth_snapshots WHERE userId=? AND date<? ORDER BY date DESC LIMIT 1").get(userId, from) as any;
+    const firstEarlier = netWorthHistory.find((h: any) => h.date < today);
+    const netWorthBase = base ? Number(base.netWorth) : (firstEarlier ? Number(firstEarlier.netWorth) : null);
+    const portfolioAllocation = [...inv.allocation];
+    const cashAndBank = cash + bank + upi;
+    if (cashAndBank > 0) portfolioAllocation.push({ assetType: "Cash & bank", total: cashAndBank });
+    if (mtf.equity > 0) portfolioAllocation.push({ assetType: "MTF equity", total: mtf.equity });
+    const savingsThisPeriod = (periodTotals.Income + periodTotals.Refund) - periodTotals.Expense;
     return json({
       totals, monthTotals, accounts, recent, upcoming, series, categoryBreakdown: catRows,
-      cash, savings, bank, upi, upiTransactionTotal: Number(upiTx.total || 0), ccOutstanding, available,
-      totalAccounts, netWorth, ...mods,
+      cash, savings, bank, upi, upiTransactionTotal: Number(upiTx.total || 0), ccOutstanding, loanOutstanding, available,
+      totalAccounts, netWorth, assets, liabilities,
+      range: { key: rangeKey, from, to }, prevRange, periodTotals, prevTotals,
+      savingsThisPeriod, prevSavings: (prevTotals.Income + prevTotals.Refund) - prevTotals.Expense,
+      portfolioAllocation, topHoldings: inv.holdings.slice(0, 5), netWorthHistory,
+      netWorthBase, netWorthChange: netWorthBase != null ? netWorth - netWorthBase : null,
+      ...mods,
     });
   }
 
@@ -692,6 +779,8 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
       mtf_repayments: db.query("SELECT * FROM mtf_repayments WHERE userId=?").all(userId),
       day_trades: db.query("SELECT * FROM day_trades WHERE userId=?").all(userId),
       targets: db.query("SELECT * FROM targets WHERE userId=?").all(userId),
+      allocations: db.query("SELECT * FROM allocations WHERE userId=?").all(userId),
+      wealth_snapshots: db.query("SELECT * FROM wealth_snapshots WHERE userId=?").all(userId),
     };
     return json(data);
   }
@@ -715,6 +804,8 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
     db.query("DELETE FROM mtf_positions WHERE userId=?").run(userId);
     db.query("DELETE FROM day_trades WHERE userId=?").run(userId);
     db.query("DELETE FROM targets WHERE userId=?").run(userId);
+    db.query("DELETE FROM allocations WHERE userId=?").run(userId);
+    db.query("DELETE FROM wealth_snapshots WHERE userId=?").run(userId);
     // insert accounts mapping
     const accMap = new Map();
     for (const a of b.accounts || []) {
@@ -740,10 +831,10 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
       );
     }
     for (const r of b.reminders || []) {
-      db.query(`INSERT INTO reminders (userId,title,category,amount,accountId,frequency,dueDate,remindDaysBefore,paid,notes,isDemo,createdAt,updatedAt)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+      db.query(`INSERT INTO reminders (userId,title,category,amount,accountId,frequency,dueDate,remindDaysBefore,paid,notes,isDemo,createdAt,updatedAt,kind)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
         userId, r.title, r.category, r.amount, r.accountId ? accMap.get(r.accountId) : null, r.frequency, r.dueDate, r.remindDaysBefore, r.paid, r.notes, r.isDemo || 0,
-        r.createdAt || new Date().toISOString(), r.updatedAt || new Date().toISOString()
+        r.createdAt || new Date().toISOString(), r.updatedAt || new Date().toISOString(), r.kind || "Bill"
       );
     }
     for (const bd of b.budgets || []) {
@@ -775,13 +866,19 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
       );
     }
     for (const t of b.day_trades || []) {
-      db.query("INSERT INTO day_trades (userId,symbol,side,quantity,entryPrice,exitPrice,entryDate,exitDate,brokerage,taxes,otherCharges,notes,isDemo,createdAt,updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
+      db.query("INSERT INTO day_trades (userId,symbol,side,quantity,entryPrice,exitPrice,entryDate,exitDate,brokerage,taxes,otherCharges,notes,isDemo,createdAt,updatedAt,segment,strategy,contractNote) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
         userId, t.symbol, t.side || "Long", t.quantity || 0, t.entryPrice || 0, t.exitPrice ?? null, t.entryDate, t.exitDate ?? null, t.brokerage || 0, t.taxes || 0, t.otherCharges || 0, t.notes, t.isDemo || 0,
-        t.createdAt || new Date().toISOString(), t.updatedAt || new Date().toISOString()
+        t.createdAt || new Date().toISOString(), t.updatedAt || new Date().toISOString(), t.segment || "Intraday", t.strategy || null, t.contractNote || null
       );
     }
     for (const tg of b.targets || []) {
       db.query("INSERT INTO targets (userId,kind,amount) VALUES (?,?,?)").run(userId, tg.kind, tg.amount || 0);
+    }
+    for (const al of b.allocations || []) {
+      db.query("INSERT OR IGNORE INTO allocations (userId,name,kind,percent) VALUES (?,?,?,?)").run(userId, al.name, al.kind || "Other", al.percent || 0);
+    }
+    for (const sn of b.wealth_snapshots || []) {
+      db.query("INSERT OR IGNORE INTO wealth_snapshots (userId,date,netWorth,assets,liabilities,investments,cash) VALUES (?,?,?,?,?,?,?)").run(userId, sn.date, sn.netWorth || 0, sn.assets || 0, sn.liabilities || 0, sn.investments || 0, sn.cash || 0);
     }
     // bills without files
     for (const bl of b.bills || []) {
@@ -802,58 +899,141 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
     return json({ ok: true }, 200, { "Set-Cookie": clearSessionCookie(secure) });
   }
 
-  // AI assistant query (server-side data aggregation)
+  // AI assistant query (answers only from stored data)
   if (path === "/api/ai" && method === "POST") {
     const b = await readJson(req);
-    const qtext = String(b?.question || "").toLowerCase();
+    const qtext = String(b?.question || "").toLowerCase().trim();
+    const fmt = (n: number) => "₹" + Math.round(Number(n || 0)).toLocaleString("en-IN");
     const txs = db.query(`SELECT t.*, c.name as categoryName, a.name as accountName
       FROM transactions t LEFT JOIN categories c ON c.id=t.categoryId LEFT JOIN accounts a ON a.id=t.accountId
       WHERE t.userId=? ORDER BY t.date DESC`).all(userId) as any[];
-    const { first, last } = monthRange();
-    const thisMonth = txs.filter((t) => t.date >= first && t.date <= last);
-    const income = thisMonth.filter((t) => t.type === "Income" || t.type === "Refund").reduce((s, t) => s + t.amount, 0);
-    const expense = thisMonth.filter((t) => t.type === "Expense").reduce((s, t) => s + t.amount, 0);
-    // category totals this month
-    const catTotals: Record<string, number> = {};
-    for (const t of thisMonth.filter((t) => t.type === "Expense")) {
-      const c = t.categoryName || "Uncategorized";
-      catTotals[c] = (catTotals[c] || 0) + t.amount;
+    const accounts = allAccountBalances(userId);
+    const mods = getModuleSummaries(userId);
+    const inv = mods.investments;
+    const mtf = mods.mtf;
+    const dt = mods.dayTrading;
+    const plan = mods.planning;
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const now = new Date();
+    const todayStr = now.toISOString().slice(0, 10);
+    // Period detection
+    let from = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-01`;
+    let to = todayStr;
+    let periodLabel = "this month";
+    if (/last month|previous month/.test(qtext)) {
+      const d = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      from = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-01`;
+      const ld = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+      to = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(ld)}`; periodLabel = "last month";
+    } else if (/this year|financial year|\bfy\b/.test(qtext)) {
+      from = `${now.getFullYear()}-01-01`; periodLabel = "this year";
+    } else if (/last year/.test(qtext)) {
+      from = `${now.getFullYear() - 1}-01-01`; to = `${now.getFullYear() - 1}-12-31`; periodLabel = "last year";
+    } else if (/last week/.test(qtext)) {
+      const d = new Date(now.getTime() - 7 * 86400000);
+      from = d.toISOString().slice(0, 10); periodLabel = "the last 7 days";
     }
-    const topCat = Object.entries(catTotals).sort((a, b) => b[1] - a[1])[0];
-    let answer = "I can help analyze your finances. Try asking about spending, savings, biggest expenses, or transactions above an amount.";
-    if (qtext.includes("how much") && qtext.includes("spend") && qtext.includes("month")) {
-      answer = `You spent ₹${expense.toLocaleString("en-IN")} this month.`;
-    } else if (qtext.includes("where") && qtext.includes("money")) {
-      answer = topCat ? `Most of your money went to ${topCat[0]} (₹${topCat[1].toLocaleString("en-IN")}).` : "No expenses recorded this month.";
-    } else if (qtext.includes("save") || qtext.includes("saved")) {
-      answer = `You saved ₹${(income - expense).toLocaleString("en-IN")} this month.`;
-    } else if (qtext.includes("biggest")) {
-      const big = [...thisMonth].filter((t) => t.type === "Expense").sort((a, b) => b.amount - a.amount).slice(0, 5);
-      answer = big.length ? "Biggest expenses: " + big.map((t) => `₹${t.amount} ${t.merchant || t.description || ""}`.trim()).join("; ") : "No expenses this month.";
-    } else if (qtext.includes("compare")) {
-      const prev = new Date(); prev.setMonth(prev.getMonth() - 1);
-      const pr = monthRange(prev);
-      const prevTx = txs.filter((t) => t.date >= pr.first && t.date <= pr.last);
-      const prevExp = prevTx.filter((t) => t.type === "Expense").reduce((s, t) => s + t.amount, 0);
-      const prevInc = prevTx.filter((t) => t.type === "Income" || t.type === "Refund").reduce((s, t) => s + t.amount, 0);
-      answer = `This month: income ₹${income.toLocaleString("en-IN")}, expenses ₹${expense.toLocaleString("en-IN")}. Last month: income ₹${prevInc.toLocaleString("en-IN")}, expenses ₹${prevExp.toLocaleString("en-IN")}.`;
-    } else {
+    const periodTx = txs.filter((t) => t.date >= from && t.date <= to);
+    const income = periodTx.filter((t) => t.type === "Income" || t.type === "Refund").reduce((s, t) => s + Number(t.amount), 0);
+    const expense = periodTx.filter((t) => t.type === "Expense").reduce((s, t) => s + Number(t.amount), 0);
+    const savedAmt = income - expense;
+    const catTotals: Record<string, number> = {};
+    for (const t of periodTx.filter((t) => t.type === "Expense")) {
+      const c = t.categoryName || "Uncategorized";
+      catTotals[c] = (catTotals[c] || 0) + Number(t.amount);
+    }
+    const catSorted = Object.entries(catTotals).sort((a, b) => b[1] - a[1]);
+    const topCat = catSorted[0];
+    // Wealth
+    let assets = 0, liabilities = 0;
+    for (const a of accounts as any[]) {
+      const bal = Number(a.balance || 0);
+      if (a.type === "Loan account") { liabilities += Math.max(0, -bal); if (bal > 0) assets += bal; }
+      else if (bal >= 0) assets += bal; else liabilities += -bal;
+    }
+    assets += inv.value + mtf.equity;
+    const netWorth = assets - liabilities;
+    const cats = db.query("SELECT name FROM categories WHERE userId=?").all(userId) as any[];
+    const mentionedCat = cats.map((c) => String(c.name)).filter((n) => {
+      const l = n.toLowerCase();
+      const firstTok = l.split(/[^a-z]+/).filter((w) => w.length >= 4)[0] || "";
+      return qtext.includes(l) || (firstTok && qtext.includes(firstTok));
+    }).sort((a, b) => b.length - a.length)[0];
+    const help = "I answer from your saved records only. Try: What is my net worth? How much did I spend this month? How much did I spend on food? Show my top expenses. What is my portfolio worth? How is my day trading? What is my MTF outstanding? Which budgets are over? Which bills are due?" ;
+    let answer = "";
+    if (!qtext) answer = help;
+    else if (/net ?worth|networth/.test(qtext)) {
+      const parts = [];
+      const cashBank = accounts.filter((a: any) => a.type !== "Credit card" && a.type !== "Loan account").reduce((s: number, a: any) => s + Number(a.balance || 0), 0);
+      parts.push(`cash and bank ${fmt(cashBank)}`);
+      if (inv.value > 0) parts.push(`investments ${fmt(inv.value)}`);
+      if (mtf.equity > 0) parts.push(`MTF equity ${fmt(mtf.equity)}`);
+      answer = `Your net worth is ${fmt(netWorth)}. Assets ${fmt(assets)} minus liabilities ${fmt(liabilities)} (credit card and loans). Includes ${parts.join(", ")}. Changes are recorded daily on the dashboard.`;
+    } else if (/duplicate/.test(qtext)) {
+      const seen = new Set(); const dups: any[] = [];
+      for (const t of txs) { const key = `${t.date}|${t.amount}|${t.type}|${t.merchant || ""}|${t.description || ""}`; if (seen.has(key)) dups.push(t); else seen.add(key); }
+      answer = dups.length ? `Possible duplicates: ` + dups.slice(0, 10).map((t) => `${t.date} ${fmt(t.amount)} ${t.merchant || t.description || ""}`.trim()).join("; ") : "No duplicate transactions found.";
+    } else if (/above\s*₹?\s*[\d,]+/.test(qtext)) {
       const m = qtext.match(/above\s*₹?\s*([\d,]+)/);
-      if (m) {
-        const amt = Number(m[1].replace(/,/g, ""));
-        const found = txs.filter((t) => t.amount >= amt).slice(0, 20);
-        answer = found.length ? `Found ${found.length} transactions ≥ ₹${amt.toLocaleString("en-IN")}: ` + found.map((t) => `${t.date} ₹${t.amount} ${t.merchant || t.description || ""}`.trim()).join("; ") : `No transactions above ₹${amt.toLocaleString("en-IN")}.`;
-      } else if (qtext.includes("duplicate")) {
-        const seen = new Set();
-        const dups: any[] = [];
-        for (const t of txs) {
-          const key = `${t.date}|${t.amount}|${t.merchant || ""}|${t.description || ""}`;
-          if (seen.has(key)) dups.push(t); else seen.add(key);
-        }
-        answer = dups.length ? `Possible duplicates: ` + dups.map((t) => `${t.date} ₹${t.amount} ${t.merchant || t.description || ""}`).join("; ") : "No duplicate transactions found.";
-      } else if (qtext.includes("summar")) {
-        answer = `This month: income ₹${income.toLocaleString("en-IN")}, expenses ₹${expense.toLocaleString("en-IN")}, savings ₹${(income - expense).toLocaleString("en-IN")}. Top category: ${topCat ? topCat[0] : "none"}.`;
+      const amt = Number((m?.[1] || "0").replace(/,/g, ""));
+      const found = txs.filter((t) => Number(t.amount) >= amt).slice(0, 20);
+      answer = found.length ? `Found ${found.length} transaction(s) at or above ${fmt(amt)}: ` + found.map((t) => `${t.date} ${fmt(t.amount)} ${t.merchant || t.description || ""}`.trim()).join("; ") : `No transactions at or above ${fmt(amt)}.`;
+    } else if (mentionedCat && /(spend|spent|paid|expense|cost|how much)/.test(qtext)) {
+      const total = periodTx.filter((t) => t.type === "Expense" && (t.categoryName || "Uncategorized") === mentionedCat).reduce((s, t) => s + Number(t.amount), 0);
+      answer = `You spent ${fmt(total)} on ${mentionedCat} ${periodLabel}. Total expenses ${periodLabel}: ${fmt(expense)}.`;
+    } else if (/compare/.test(qtext)) {
+      const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      const pr = monthRange(prev);
+      const ptx = txs.filter((t) => t.date >= pr.first && t.date <= pr.last);
+      const pInc = ptx.filter((t) => t.type === "Income" || t.type === "Refund").reduce((s, t) => s + Number(t.amount), 0);
+      const pExp = ptx.filter((t) => t.type === "Expense").reduce((s, t) => s + Number(t.amount), 0);
+      const cur = monthRange();
+      const cInc = txs.filter((t) => t.date >= cur.first && t.date <= cur.last && (t.type === "Income" || t.type === "Refund")).reduce((s, t) => s + Number(t.amount), 0);
+      const cExp = txs.filter((t) => t.date >= cur.first && t.date <= cur.last && t.type === "Expense").reduce((s, t) => s + Number(t.amount), 0);
+      answer = `This month: income ${fmt(cInc)}, expenses ${fmt(cExp)}. Last month: income ${fmt(pInc)}, expenses ${fmt(pExp)}.`;
+    } else if (/biggest|largest|top expense|highest expense/.test(qtext)) {
+      const big = [...periodTx].filter((t) => t.type === "Expense").sort((a, b) => Number(b.amount) - Number(a.amount)).slice(0, 5);
+      answer = big.length ? `Biggest expenses ${periodLabel}: ` + big.map((t) => `${fmt(t.amount)} ${t.merchant || t.description || t.categoryName || ""}`.trim()).join("; ") : `No expenses recorded ${periodLabel}.`;
+    } else if (/portfolio|investment|holding|stock|mutual|equity|gold|sip|etf/.test(qtext) && !/broker|trading|intraday|\bf&o\b/.test(qtext)) {
+      const tops = inv.holdings.slice(0, 5).map((h: any) => `${h.symbol} ${fmt(h.value)}`).join(", ");
+      answer = inv.holdings.length
+        ? `Your investments are worth ${fmt(inv.value)} (invested ${fmt(inv.invested)}). Unrealised P/L ${fmt(inv.unrealizedPl)} (${Number(inv.unrealizedPct || 0).toFixed(2)}%), realised P/L ${fmt(inv.realizedPl)}, dividends ${fmt(inv.dividends)}. Top holdings: ${tops}.`
+        : "You have no holdings recorded yet.";
+    } else if (/dividend/.test(qtext)) {
+      const list = db.query("SELECT t.date, t.amount, i.symbol FROM investment_trades t JOIN investments i ON i.id=t.investmentId WHERE t.userId=? AND t.txnType='Dividend' ORDER BY t.date DESC LIMIT 5").all(userId) as any[];
+      answer = `Total dividends recorded: ${fmt(inv.dividends)}.` + (list.length ? " Recent: " + list.map((d) => `${d.date} ${d.symbol} ${fmt(d.amount)}`).join("; ") + "." : "");
+    } else if (/\bmtf\b|margin|borrowed|borrow/.test(qtext)) {
+      answer = `MTF: ${mtf.openCount} open position(s), borrowed outstanding ${fmt(mtf.outstanding)}, accrued interest ${fmt(mtf.accruedInterest)}, profit or loss ${fmt(mtf.pl)}, own contribution ${fmt(mtf.ownContribution)}.`;
+    } else if (/trading|intraday|day trade|f&o|options|futures/.test(qtext)) {
+      answer = `Day trading: ${dt.closedCount} closed trade(s) of ${dt.total}. Net P/L after charges ${fmt(dt.netPl)}, gross ${fmt(dt.grossPl)}, charges ${fmt(dt.charges)}, win rate ${Number(dt.winRate || 0).toFixed(1)}%.`;
+    } else if (/budget/.test(qtext)) {
+      const b = plan.budgetStatus;
+      if (!b.length) answer = "You have no budgets set.";
+      else {
+        const over = b.filter((x: any) => x.pct >= 100);
+        answer = `Budget status: ` + b.map((x: any) => `${x.category} ${fmt(x.spent)} of ${fmt(x.limitAmount)} (${Number(x.pct).toFixed(0)}%)`).join("; ") + "." + (over.length ? ` Over limit: ${over.map((x: any) => x.category).join(", ")}.` : " All within limit.");
       }
+    } else if (/bill|due|upcoming|reminder|emi|insurance|subscription/.test(qtext)) {
+      const ups = db.query("SELECT title, amount, dueDate, kind, frequency FROM reminders WHERE userId=? AND paid=0 ORDER BY dueDate ASC LIMIT 8").all(userId) as any[];
+      answer = ups.length ? `Upcoming payments: ` + ups.map((r) => `${r.dueDate} ${r.title}${r.amount != null ? " " + fmt(r.amount) : ""} (${r.kind || "Bill"})`).join("; ") + "." : "No unpaid reminders.";
+    } else if (/loan|credit card|liability|debt/.test(qtext)) {
+      const cc = accounts.filter((a: any) => a.type === "Credit card").map((a: any) => `${a.name} ${fmt(Math.max(0, -Number(a.balance || 0)))}`);
+      const loans = accounts.filter((a: any) => a.type === "Loan account").map((a: any) => `${a.name} ${fmt(Math.max(0, -Number(a.balance || 0)))}`);
+      answer = `Liabilities: credit cards ${cc.length ? cc.join(", ") : "none"}; loans ${loans.length ? loans.join(", ") : "none"}. Total liabilities ${fmt(liabilities)}.`;
+    } else if (/balance|bank|account|cash|how much money|money do i have|available/.test(qtext)) {
+      const list = accounts.map((a: any) => `${a.name} (${a.type}) ${fmt(a.balance)}`);
+      answer = list.length ? `Account balances: ${list.join("; ")}. Total available (without credit cards and loans): ${fmt(accounts.filter((a: any) => a.type !== "Credit card" && a.type !== "Loan account").reduce((s: number, a: any) => s + Number(a.balance || 0), 0))}.` : "You have no accounts yet.";
+    } else if (/save|saved|saving/.test(qtext)) {
+      const rate = income > 0 ? (savedAmt / income) * 100 : 0;
+      answer = `You saved ${fmt(savedAmt)} ${periodLabel} (income ${fmt(income)} minus expenses ${fmt(expense)}). Savings rate ${rate.toFixed(1)}%.`;
+    } else if (/income|earn|salary|earned/.test(qtext)) {
+      answer = `Your income ${periodLabel} is ${fmt(income)} (including refunds).`;
+    } else if (/spend|spent|expense|where.*money|went/.test(qtext)) {
+      answer = `You spent ${fmt(expense)} ${periodLabel}. ` + (catSorted.length ? `Top categories: ` + catSorted.slice(0, 3).map(([c, v]) => `${c} ${fmt(v)}`).join(", ") + "." : "No expenses recorded.");
+    } else if (/summar|overview|how am i doing|report/.test(qtext)) {
+      answer = `${periodLabel[0].toUpperCase() + periodLabel.slice(1)}: income ${fmt(income)}, expenses ${fmt(expense)}, savings ${fmt(savedAmt)}. Net worth ${fmt(netWorth)}. Top category: ${topCat ? topCat[0] : "none"}. Investments ${fmt(inv.value)}, day trading net P/L ${fmt(dt.netPl)}.`;
+    } else {
+      answer = help;
     }
     return json({ answer });
   }

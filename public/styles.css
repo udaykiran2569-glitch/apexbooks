@@ -292,10 +292,10 @@ tbody tr:last-child td{border-bottom:none}
 
 /* ---------- User details ---------- */
 .user-detail{display:flex;flex-direction:column}
-.ud-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:11px 0;border-bottom:1px solid var(--border);font-size:13.5px}
+.ud-row{display:flex;flex-direction:column;align-items:flex-start;gap:3px;padding:11px 0;border-bottom:1px solid var(--border);font-size:13.5px}
 .ud-row:last-child{border-bottom:none}
-.ud-row span{color:var(--muted)}
-.ud-row strong{font-weight:600;text-align:right;word-break:break-word;min-width:0}
+.ud-row span{color:var(--muted);font-size:12px}
+.ud-row strong{font-weight:600;text-align:left;word-break:break-word;min-width:0}
 
 /* ---------- Sidebar backdrop ---------- */
 .sidebar-backdrop{position:fixed;inset:0;background:rgba(2,6,12,.5);z-index:69;display:none}
@@ -433,6 +433,18 @@ table.mtable td[colspan] .empty{padding:18px 4px}
 .form-stack{display:flex;flex-direction:column;gap:12px}
 .form-stack > div{display:flex;flex-direction:column;min-width:0}
 .form-stack .input{width:100%}
+.settings-page .backup-actions{flex-direction:column;align-items:stretch}
+.settings-page .backup-actions .btn{width:100%;justify-content:center;padding:10px 14px}
+.settings-page .form-stack .btn{width:100%;justify-content:center}
+.settings-page .form-actions{display:flex;flex-direction:column;gap:8px;margin-top:12px}
+.settings-page .form-actions .btn{width:100%;justify-content:center;padding:10px 14px}
+
+/* Logout card */
+.logout-card{border-color:rgba(220,38,38,.28);background:linear-gradient(160deg,var(--surface) 0%,rgba(220,38,38,.06) 100%)}
+.logout-card .logout-head{display:flex;flex-direction:column;align-items:flex-start;gap:10px;margin-bottom:14px}
+.logout-ico{width:42px;height:42px;border-radius:12px;display:grid;place-items:center;background:rgba(220,38,38,.12);color:var(--danger)}
+.logout-ico svg{width:20px;height:20px}
+.logout-card .btn.danger{width:100%;justify-content:center;padding:11px 16px;font-size:14px}
 
 /* Password show/hide button */
 .pass-wrap{position:relative;display:flex;align-items:center}

@@ -1192,7 +1192,7 @@ async function renderSettings(c){
       <div><label>Confirm new password</label><input class="input" id="pwNew2" type="password" autocomplete="new-password"></div>
     </div>
     <div class="muted" style="margin-top:8px;font-size:12px">Use at least 8 characters. Other devices are logged out after the change.</div>
-    <div style="margin-top:12px;display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+    <div class="form-actions">
       <button class="btn primary" id="pwSave">Change password</button>
       <button class="btn ghost" id="pwForgot" type="button">Forgot current password?</button>
     </div>
@@ -1216,10 +1216,15 @@ async function renderSettings(c){
       <button class="btn ghost" id="demoClear">Clear demo data</button>
     </div>
   </div>
-  <div class="card">
-    <h3 class="section-title">Account</h3>
-    <p class="muted" style="margin:0 0 12px;font-size:13px">Log out from this device.</p>
-    <button class="btn danger" id="settingsLogout">Logout</button>
+  <div class="card logout-card">
+    <div class="logout-head">
+      <div class="logout-ico">${ico("logout")}</div>
+      <div>
+        <h3 class="section-title" style="margin:0 0 4px">Account</h3>
+        <p class="muted" style="margin:0;font-size:13px">Log out from this device. Your data stays safe in your account.</p>
+      </div>
+    </div>
+    <button class="btn danger" id="settingsLogout">${ico("logout")}Logout</button>
   </div>
   </div>`;
   document.getElementById("udNameSave").addEventListener("click", async ()=>{

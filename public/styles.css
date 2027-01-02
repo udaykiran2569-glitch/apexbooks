@@ -130,6 +130,17 @@ label{font-size:12px;color:var(--muted);display:block;margin-bottom:5px;font-wei
 .delta.flat{background:var(--surface2);color:var(--muted)}
 .delta .delta-vs{font-weight:500;color:var(--muted);opacity:.9}
 
+/* ---------- Dashboard date & time ---------- */
+.dash-clock{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:16px;padding:14px 18px;border:1px solid var(--border);border-radius:16px;background:linear-gradient(120deg,var(--primary-soft),var(--surface) 58%);box-shadow:var(--shadow)}
+.dash-clock-left{display:flex;align-items:center;gap:12px;min-width:0}
+.dash-clock-ico{width:44px;height:44px;border-radius:12px;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,var(--primary2),var(--primary));color:var(--primary-ink);flex-shrink:0;box-shadow:0 6px 16px var(--primary-soft)}
+.dash-clock-ico svg{width:22px;height:22px}
+.dash-clock-label{font-size:10.5px;font-weight:600;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
+.dash-clock-date{font-size:16px;font-weight:700;letter-spacing:-.01em;line-height:1.35}
+.dash-clock-right{text-align:right}
+.dash-clock-time{font-size:clamp(20px,4vw,28px);font-weight:800;letter-spacing:.03em;line-height:1.1;font-variant-numeric:tabular-nums;color:var(--primary);white-space:nowrap}
+.dash-clock-tz{font-size:10.5px;font-weight:600;color:var(--muted);letter-spacing:.08em;text-transform:uppercase;margin-top:3px}
+
 /* ---------- Dashboard toolbar ---------- */
 .dash-toolbar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:16px}
 .seg{display:inline-flex;background:var(--surface2);border-radius:10px;padding:3px;gap:2px}

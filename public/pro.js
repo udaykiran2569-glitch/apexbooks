@@ -114,7 +114,26 @@ let dashFilter = { mode: "6m", from: "", to: "" };
 const DASH_RANGES = [["month","1M"],["3m","3M"],["6m","6M"],["1y","1Y"],["all","All"]];
 const RANGE_TEXT = { month:"This month", "3m":"Last 3 months", "6m":"Last 6 months", "1y":"Last 12 months", all:"All time" };
 
+// ---------- Dashboard date & time ----------
+let dashClockTimer = null;
+function clearDashClock(){ if(dashClockTimer){ clearInterval(dashClockTimer); dashClockTimer = null; } }
+function tickDashClock(){
+  const dateEl = document.getElementById("dashClockDate");
+  const timeEl = document.getElementById("dashClockTime");
+  if(!dateEl || !timeEl){ clearDashClock(); return; }
+  const now = new Date();
+  dateEl.textContent = now.toLocaleDateString(undefined, { weekday:"long", day:"numeric", month:"long", year:"numeric" });
+  timeEl.textContent = [now.getHours(), now.getMinutes(), now.getSeconds()].map(n=>String(n).padStart(2,"0")).join(":");
+  const tzEl = document.getElementById("dashClockTz");
+  if(tzEl){
+    const tz = (Intl.DateTimeFormat().resolvedOptions().timeZone || "").split("/").pop().replace(/_/g," ");
+    tzEl.textContent = tz;
+  }
+}
+function startDashClock(){ clearDashClock(); tickDashClock(); dashClockTimer = setInterval(tickDashClock, 1000); }
+
 window.renderDashboard = async function(c){
+  clearDashClock();
   destroyCharts();
   const f = dashFilter;
   const params = new URLSearchParams();
@@ -230,6 +249,19 @@ window.renderDashboard = async function(c){
   const hasSeries = series.length > 0;
 
   c.innerHTML = `
+  <div class="dash-clock">
+    <div class="dash-clock-left">
+      <div class="dash-clock-ico">${ico("calendar")}</div>
+      <div>
+        <div class="dash-clock-label">Today</div>
+        <div class="dash-clock-date" id="dashClockDate"></div>
+      </div>
+    </div>
+    <div class="dash-clock-right">
+      <div class="dash-clock-time" id="dashClockTime">--:--:--</div>
+      <div class="dash-clock-tz" id="dashClockTz"></div>
+    </div>
+  </div>
   <div class="dash-toolbar">
     <div class="seg" id="dashRange">
       ${DASH_RANGES.map(([k,l])=>`<button data-range="${k}" class="${f.mode===k?"active":""}">${l}</button>`).join("")}
@@ -327,6 +359,7 @@ window.renderDashboard = async function(c){
   </div>`;
 
   attachTxActions2();
+  startDashClock();
 
   // toolbar events
   c.querySelectorAll("#dashRange button").forEach(b=>b.addEventListener("click",()=>{

@@ -85,7 +85,7 @@ function setTheme(t, sync){
 }
 
 // ---------- Auth ----------
-function renderAuth(mode="login"){
+function renderAuth(mode="login", prefillEmail=""){
   const app=document.getElementById("app");
   app.innerHTML = `
   <div class="auth-wrap">
@@ -108,9 +108,18 @@ function renderAuth(mode="login"){
   const body=document.getElementById("authBody");
   if(mode==="login"){
     body.innerHTML = `
-      <label>Email</label><input class="input" id="aEmail" type="email">
-      <label>Password</label><input class="input" id="aPass" type="password">
+      <label>Email</label><input class="input" id="aEmail" type="email" value="${esc(prefillEmail)}">
+      <label>Password</label><div class="pass-wrap"><input class="input" id="aPass" type="password" autocomplete="current-password"><button type="button" class="pass-toggle" id="aPassToggle" title="Show password" aria-label="Show password">${ico("eye")}</button></div>
       <div style="margin-top:14px"><button class="btn primary" id="aSubmit" style="width:100%">Login</button></div>`;
+    const passToggle=document.getElementById("aPassToggle");
+    if(passToggle) passToggle.addEventListener("click", ()=>{
+      const inp=document.getElementById("aPass");
+      const show=inp.type==="password";
+      inp.type=show?"text":"password";
+      passToggle.innerHTML=ico(show?"eyeOff":"eye");
+      passToggle.title=show?"Hide password":"Show password";
+      passToggle.setAttribute("aria-label", passToggle.title);
+    });
     document.getElementById("aSubmit").addEventListener("click", async ()=>{
       try{
         const d = await api("/api/auth/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({email:document.getElementById("aEmail").value,password:document.getElementById("aPass").value})});
@@ -144,7 +153,7 @@ function renderAuth(mode="login"){
     });
   } else {
     body.innerHTML = `
-      <label>Email</label><input class="input" id="rEmail" type="email">
+      <label>Email</label><input class="input" id="rEmail" type="email" value="${esc(prefillEmail)}">
       <button class="btn" id="rQBtn">Get security question</button>
       <div id="rQ" class="muted" style="margin-top:8px"></div>
       <label>Answer</label><input class="input" id="rAns">
@@ -155,7 +164,8 @@ function renderAuth(mode="login"){
       catch(e){ toast(e.data?.error||"Failed"); }
     });
     document.getElementById("rReset").addEventListener("click", async ()=>{
-      try{ await api("/api/auth/reset",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({email:document.getElementById("rEmail").value,answer:document.getElementById("rAns").value,newPassword:document.getElementById("rPass").value})}); toast("Password reset. Please login."); renderAuth("login"); }
+      const email=document.getElementById("rEmail").value.trim();
+      try{ await api("/api/auth/reset",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({email,answer:document.getElementById("rAns").value,newPassword:document.getElementById("rPass").value})}); toast("Password reset. Please login with the new password."); renderAuth("login", email); }
       catch(e){ toast(e.data?.error||"Reset failed"); }
     });
   }
@@ -191,6 +201,8 @@ const ICONS = {
   home:'<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
   download:'<path d="M12 4v12M7 11l5 5 5-5"/><path d="M4 20h16"/>',
   shield:'<path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6l-8-3z"/>',
+  eye:'<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
+  eyeOff:'<path d="M3 3l18 18"/><path d="M10.6 5.1A10.7 10.7 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-4.2 5.2"/><path d="M6.5 6.9C3.7 8.7 2 12 2 12s3.5 7 10 7c1.7 0 3.2-.5 4.5-1.2"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
 };
 function ico(name, cls){ return `<svg class="${cls||''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]||ICONS.grid}</svg>`; }
 window.ico = ico;
@@ -1152,6 +1164,7 @@ async function renderSettings(c){
   catch(e){ c.innerHTML = `<div class="card">Could not load your details. Try again.</div>`; return; }
   const u = d.user || {}, s = d.stats || {};
   c.innerHTML = `
+  <div class="settings-page">
   <div class="card">
     <h3 class="section-title">User details</h3>
     <div class="user-detail">
@@ -1164,24 +1177,27 @@ async function renderSettings(c){
       <div class="ud-row"><span>Investment trades</span><strong>${Number(s.trades||0)}</strong></div>
     </div>
   </div>
-  <div class="card" style="margin-top:16px">
+  <div class="card">
     <h3 class="section-title">Change name</h3>
-    <div class="flex">
-      <input class="input" id="udNameInput" value="${esc(u.name||"")}" style="max-width:280px" placeholder="Your name">
-      <button class="btn primary" id="udNameSave">Save name</button>
+    <div class="form-stack">
+      <div><label>Your name</label><input class="input" id="udNameInput" value="${esc(u.name||"")}" placeholder="Your name"></div>
+      <div><button class="btn primary" id="udNameSave">Save name</button></div>
     </div>
   </div>
-  <div class="card" style="margin-top:16px">
+  <div class="card">
     <h3 class="section-title">Change password</h3>
-    <div class="form-grid">
+    <div class="form-stack">
       <div><label>Current password</label><input class="input" id="pwCur" type="password" autocomplete="current-password"></div>
       <div><label>New password</label><input class="input" id="pwNew" type="password" autocomplete="new-password"></div>
       <div><label>Confirm new password</label><input class="input" id="pwNew2" type="password" autocomplete="new-password"></div>
     </div>
     <div class="muted" style="margin-top:8px;font-size:12px">Use at least 8 characters. Other devices are logged out after the change.</div>
-    <div style="margin-top:12px"><button class="btn primary" id="pwSave">Change password</button></div>
+    <div style="margin-top:12px;display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+      <button class="btn primary" id="pwSave">Change password</button>
+      <button class="btn ghost" id="pwForgot" type="button">Forgot current password?</button>
+    </div>
   </div>
-  <div class="card" style="margin-top:16px">
+  <div class="card">
     <h3 class="section-title">Backup and restore</h3>
     <p class="muted" style="margin:0 0 12px;font-size:13px">Download all your data. You can also upload a backup file to restore it.</p>
     <div class="backup-actions">
@@ -1192,7 +1208,7 @@ async function renderSettings(c){
     </div>
     <div id="bkStatus" class="muted" style="margin-top:10px;font-size:12px"></div>
   </div>
-  <div class="card" style="margin-top:16px">
+  <div class="card">
     <h3 class="section-title">Demo data</h3>
     <p class="muted" style="margin:0 0 12px;font-size:13px">Load sample records for testing, or remove them.</p>
     <div class="backup-actions">
@@ -1200,10 +1216,11 @@ async function renderSettings(c){
       <button class="btn ghost" id="demoClear">Clear demo data</button>
     </div>
   </div>
-  <div class="card" style="margin-top:16px">
+  <div class="card">
     <h3 class="section-title">Account</h3>
     <p class="muted" style="margin:0 0 12px;font-size:13px">Log out from this device.</p>
     <button class="btn danger" id="settingsLogout">Logout</button>
+  </div>
   </div>`;
   document.getElementById("udNameSave").addEventListener("click", async ()=>{
     const name=document.getElementById("udNameInput").value.trim();
@@ -1228,6 +1245,7 @@ async function renderSettings(c){
       toast("Password changed");
     }catch(e){ toast(e.data?.error||"Failed"); }
   });
+  document.getElementById("pwForgot").addEventListener("click", ()=>{ renderAuth("recover", state.user?.email || ""); });
 
   const bkStatus = (msg, bad)=>{ const el=document.getElementById("bkStatus"); if(el){ el.textContent=msg; el.style.color=bad?"var(--danger)":"var(--muted)"; } };
   const downloadBlob=(blob,name)=>{ const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download=name; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1500); };
@@ -1296,15 +1314,19 @@ async function renderSettings(c){
     }catch(e){ console.error(e); bkStatus("Restore failed. Check the file.", true); toast(e.data?.error||"Restore failed"); }
   });
 
+  const refreshLookups = async ()=>{
+    state.accounts = await api("/api/accounts").then(d=>d.accounts).catch(()=>state.accounts);
+    state.categories = await api("/api/categories").then(d=>d.categories).catch(()=>state.categories);
+  };
   const demoLoad=document.getElementById("demoLoad");
   if(demoLoad) demoLoad.addEventListener("click", async ()=>{
-    try{ await api("/api/demo/load",{method:"POST"}); toast("Demo data loaded"); renderView(state.view); }
+    try{ await api("/api/demo/load",{method:"POST"}); await refreshLookups(); toast("Demo data loaded"); renderView(state.view); }
     catch(e){ toast(e.data?.error||"Failed"); }
   });
   const demoClear=document.getElementById("demoClear");
   if(demoClear) demoClear.addEventListener("click", async ()=>{
     if(!confirm("Clear demo data?")) return;
-    try{ await api("/api/demo/clear",{method:"POST"}); toast("Demo data cleared"); renderView(state.view); }
+    try{ await api("/api/demo/clear",{method:"POST"}); await refreshLookups(); toast("Demo data cleared"); renderView(state.view); }
     catch(e){ toast(e.data?.error||"Failed"); }
   });
 

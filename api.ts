@@ -822,11 +822,20 @@ export async function handleApi(req: Request, url: URL): Promise<Response | null
     const bills = db.query("SELECT filePath FROM bills WHERE userId=? AND isDemo=1").all(userId) as any[];
     for (const b of bills) try { if (existsSync(b.filePath)) unlinkSync(b.filePath); } catch {}
     db.query("DELETE FROM bills WHERE userId=? AND isDemo=1").run(userId);
+    // demo data in every section
+    db.query("DELETE FROM mtf_repayments WHERE userId=? AND positionId IN (SELECT id FROM mtf_positions WHERE userId=? AND isDemo=1)").run(userId, userId);
+    db.query("DELETE FROM mtf_positions WHERE userId=? AND isDemo=1").run(userId);
+    db.query("DELETE FROM investment_trades WHERE userId=? AND investmentId IN (SELECT id FROM investments WHERE userId=? AND isDemo=1)").run(userId, userId);
+    db.query("DELETE FROM investments WHERE userId=? AND isDemo=1").run(userId);
+    db.query("DELETE FROM day_trades WHERE userId=? AND isDemo=1").run(userId);
     db.query("DELETE FROM reminders WHERE userId=? AND isDemo=1").run(userId);
     db.query("DELETE FROM budgets WHERE userId=? AND isDemo=1").run(userId);
     db.query("DELETE FROM transactions WHERE userId=? AND isDemo=1").run(userId);
+    db.query("DELETE FROM categories WHERE userId=? AND isDemo=1 AND id NOT IN (SELECT categoryId FROM transactions WHERE userId=? AND categoryId IS NOT NULL)").run(userId, userId);
+    // keep a demo account as a normal account if a real record still uses it
+    db.query("UPDATE accounts SET isDemo=0 WHERE userId=? AND isDemo=1 AND (id IN (SELECT accountId FROM transactions WHERE userId=?) OR id IN (SELECT toAccountId FROM transactions WHERE userId=? AND toAccountId IS NOT NULL) OR id IN (SELECT accountId FROM reminders WHERE userId=? AND accountId IS NOT NULL))")
+      .run(userId, userId, userId, userId);
     db.query("DELETE FROM accounts WHERE userId=? AND isDemo=1").run(userId);
-    // categories demo? none
     return json({ ok: true });
   }
 

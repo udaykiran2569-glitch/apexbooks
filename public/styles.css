@@ -426,3 +426,17 @@ table.mtable td[colspan] .empty{padding:18px 4px}
 .alloc-row{display:flex;justify-content:space-between;gap:8px;margin-bottom:3px}
 .alloc-bar{height:8px;border-radius:999px;background:var(--surface2);overflow:hidden}
 .alloc-fill{height:100%;border-radius:999px;background:var(--primary)}
+
+/* Settings page: vertical forms and card boxes */
+.settings-page{display:flex;flex-direction:column;gap:16px}
+.settings-page > .card{margin-top:0!important}
+.form-stack{display:flex;flex-direction:column;gap:12px}
+.form-stack > div{display:flex;flex-direction:column;min-width:0}
+.form-stack .input{width:100%}
+
+/* Password show/hide button */
+.pass-wrap{position:relative;display:flex;align-items:center}
+.pass-wrap .input{padding-right:44px}
+.pass-toggle{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:32px;height:32px;display:grid;place-items:center;border:0;background:transparent;color:var(--muted);cursor:pointer;border-radius:8px}
+.pass-toggle:hover{color:var(--text);background:var(--surface2)}
+.pass-toggle svg{width:18px;height:18px}
